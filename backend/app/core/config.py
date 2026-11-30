@@ -99,7 +99,15 @@ class Settings(BaseSettings):
     # supported via PPE_THRESHOLDS_JSON; keys are lowercased model classes
     # (e.g. "no-hardhat").
     PPE_VIOLATION_CONFIDENCE: float | None = None
-    PPE_THRESHOLDS_JSON: str | None = None
+    # Tuned per-class alert bars. The 0.35 global bar filed genuine NO-* hits at
+    # ~0.30-0.34 as UNDETERMINED (late/missed alerts). Head/torso PPE classes get
+    # 0.30 (still well above the ~0.13 junk seen in benchmarks); small or
+    # ambiguous classes stay a little higher. Override via the env var; set it to
+    # "{}" to fall back to the single PPE_VIOLATION_CONFIDENCE bar.
+    PPE_THRESHOLDS_JSON: str | None = (
+        '{"no-hardhat": 0.30, "no-safety vest": 0.30, "no-gloves": 0.33,'
+        ' "no-goggles": 0.35, "no-mask": 0.35, "fall-detected": 0.45}'
+    )
     # --- EXPERIMENTAL YOLO-World detector (OPT-IN; never the default) -------
     # AI_DETECTOR="yolo_world" selects the open-vocabulary YOLO-World model
     # (custom_yolov8s_mining.pt, six text classes) for image/video/live

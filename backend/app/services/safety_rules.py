@@ -75,6 +75,53 @@ RULE_SEVERITY = {
 }
 
 
+# A worn-PPE class and its NO-* counterpart cannot both be true for the same
+# body part. When their boxes overlap, the model is contradicting itself (e.g.
+# ordinary clothing triggering both "Safety Vest" and "NO-Safety Vest"); keep
+# the more confident side so a weak NO-* never beats a clear worn-PPE hit.
+_PPE_PAIRS = {
+    "no-hardhat": "hardhat",
+    "no-safety vest": "safety vest",
+    "no-gloves": "gloves",
+    "no-goggles": "goggles",
+    "no-mask": "mask",
+}
+_CONFLICT_OVERLAP = 0.60   # fraction of the smaller box that must overlap
+_CONFLICT_MARGIN = 0.15    # the winner must be this much more confident
+# Deliberately conservative: a missed violation is the costly error, so when the
+# two sides are close in confidence (or only loosely overlap) BOTH are kept.
+
+
+def _overlap_of_smaller(a: list[float], b: list[float]) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min(
+        max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1]),
+        max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1]),
+    )
+    return (ix * iy) / smaller if smaller > 0 else 0.0
+
+
+def resolve_ppe_conflicts(detections: list[DetectionBox]) -> list[DetectionBox]:
+    """Drop the clearly weaker side of a heavily overlapping NO-X / X contradiction."""
+    drop: set[int] = set()
+    for i, neg in enumerate(detections):
+        pos_name = _PPE_PAIRS.get(neg.class_name.lower())
+        if pos_name is None:
+            continue
+        for j, pos in enumerate(detections):
+            if pos.class_name.lower() != pos_name:
+                continue
+            if _overlap_of_smaller(neg.bbox, pos.bbox) < _CONFLICT_OVERLAP:
+                continue
+            gap = pos.confidence - neg.confidence
+            if gap >= _CONFLICT_MARGIN:
+                drop.add(i)
+            elif -gap >= _CONFLICT_MARGIN:
+                drop.add(j)
+    return [d for k, d in enumerate(detections) if k not in drop]
+
+
 @dataclass
 class SafetyFinding:
     rule: str
@@ -100,6 +147,7 @@ def evaluate_safety_rules(
     """Evaluate configurable rules over actual detections. No fabrication."""
     findings: list[SafetyFinding] = []
     th = resolve_thresholds()
+    detections = resolve_ppe_conflicts(detections)
     # Case-insensitive matching: e.g. the SafetyVision PPE model emits 'Person'.
     persons = [d for d in detections if d.class_name.lower() in PERSON_CLASSES]
     vehicles = [d for d in detections if d.class_name.lower() in VEHICLE_CLASSES]

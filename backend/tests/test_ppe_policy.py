@@ -199,3 +199,45 @@ def test_threshold_boundary_semantics(conf, expected_status):
     from app.services.ppe_policy import PpeThresholds
     th = PpeThresholds(capture=0.10, violation_default=0.35)
     assert classify_detection(conf, "no-hardhat", th) == expected_status
+
+
+# ------------------------------------------------------------------ #
+# NO-X / X contradiction resolution + tuned per-class defaults
+# ------------------------------------------------------------------ #
+def test_weak_no_vest_loses_to_confident_vest_on_same_body(two_stage):
+    vest = _box("Safety Vest", 0.80, [100, 200, 300, 400])
+    weak_no = _box("NO-Safety Vest", 0.34, [110, 210, 290, 390])
+    findings = evaluate_safety_rules([vest, weak_no], zone_name=None, is_restricted_zone=False)
+    assert [f.status for f in findings] == ["compliance"]      # no false violation
+
+
+def test_confident_no_vest_beats_weak_vest(two_stage):
+    vest = _box("Safety Vest", 0.20, [100, 200, 300, 400])
+    strong_no = _box("NO-Safety Vest", 0.70, [110, 210, 290, 390])
+    findings = evaluate_safety_rules([vest, strong_no], zone_name=None, is_restricted_zone=False)
+    assert [f.status for f in findings] == ["violation"]
+
+
+def test_non_overlapping_no_and_worn_both_kept(two_stage):
+    a = _box("Hardhat", 0.8, [0, 0, 50, 50])
+    b = _box("NO-Hardhat", 0.6, [500, 500, 560, 560])           # different person
+    findings = evaluate_safety_rules([a, b], zone_name=None, is_restricted_zone=False)
+    assert sorted(f.status for f in findings) == ["compliance", "violation"]
+
+
+def test_default_per_class_bar_catches_030_no_hardhat(monkeypatch):
+    monkeypatch.setattr(settings, "YOLO_CAPTURE_CONFIDENCE", 0.10)
+    monkeypatch.setattr(settings, "PPE_VIOLATION_CONFIDENCE", 0.35)
+    th = resolve_thresholds()                                   # built-in tuned JSON
+    assert th.violation_for("NO-Hardhat") == 0.30
+    findings = evaluate_safety_rules([_box("NO-Hardhat", 0.32)],
+                                     zone_name=None, is_restricted_zone=False)
+    assert findings[0].status == "violation" and findings[0].alert is True
+
+
+def test_close_confidence_contradiction_keeps_both(two_stage):
+    """Never hide a possible violation unless the worn-PPE side is clearly stronger."""
+    a = _box("Hardhat", 0.60, [0, 0, 50, 50])
+    b = _box("NO-Hardhat", 0.55, [0, 0, 50, 50])
+    findings = evaluate_safety_rules([a, b], zone_name=None, is_restricted_zone=False)
+    assert sorted(f.status for f in findings) == ["compliance", "violation"]

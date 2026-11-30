@@ -25,6 +25,11 @@ class WorkerSettings:
         self.default_confidence: float = 0.35
         self.default_imgsz: int = 640
         self.request_timeout_secs: int = int(os.environ.get("AI_WORKER_TIMEOUT_SECS", "60"))
+        # Device: "auto" (CUDA if available, else CPU) | "cpu" | "cuda:0".
+        self.device_pref: str = os.environ.get("AI_WORKER_DEVICE", "auto")
+        # Floor for the inference size. Small objects (gloves, far-away vests)
+        # need resolution; the floor only applies on GPU where it is cheap.
+        self.gpu_min_imgsz: int = int(os.environ.get("AI_WORKER_GPU_MIN_IMGSZ", "960"))
         self.return_annotated: bool = not ("AI_WORKER_UNANNOTATED" in os.environ)
 
 

@@ -12,7 +12,10 @@ import {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 
-const POLL_INTERVAL_MS = 1500 // ~0.7 fps — respects inference cost + rate safety
+// Minimum gap between frames. The loop only schedules the next frame AFTER the
+// previous response (single in-flight request), so real throughput is bounded
+// by inference latency, never by flooding the backend. 400 ms -> up to ~2.5 fps.
+const POLL_INTERVAL_MS = 400
 
 type Phase = 'idle' | 'starting' | 'live' | 'paused' | 'error'
 
@@ -431,7 +434,7 @@ export default function LiveDetectionPage() {
             <div><strong>{sessionStats.alerts}</strong><span>alerts raised</span></div>
           </div>
           <p className="muted small">
-            Frames are analysed every {POLL_INTERVAL_MS / 1000}s. Events persist once per
+            Frames are analysed back-to-back (min {POLL_INTERVAL_MS} ms apart, speed depends on the AI worker). Events persist once per
             cooldown window; every frame is still fully evaluated. Alerts follow the same
             60-minute dedupe as uploads.
           </p>
