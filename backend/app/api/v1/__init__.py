@@ -5,6 +5,7 @@ from app.api.v1 import (
     ai,
     auth,
     camera_events,
+    collab,
     compliance,
     compliance_rules,
     corrective_actions,
@@ -42,6 +43,7 @@ all_routers = [
     incidents.router,
     inspections.router,
     corrective_actions.router,
+    collab.router,  # notifications inbox, timeline, role dashboards, escalation hook
     # Smart Governance & Compliance platform (additive)
     governance.templates_router,
     governance.gov_inspections_router,

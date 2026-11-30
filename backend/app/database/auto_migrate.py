@@ -52,6 +52,59 @@ def ensure_schema(engine: Engine) -> list[str]:
                     logger.warning("Schema self-heal: added %s.%s", table.name, column.name)
                 except Exception as exc:  # noqa: BLE001 - never block start-up
                     logger.error("Schema self-heal failed for %s.%s: %s", table.name, column.name, exc)
+        changes.extend(_widen_check_constraints(engine))
     except Exception as exc:  # noqa: BLE001
         logger.error("Schema self-heal skipped: %s", exc)
+    return changes
+
+
+# (table, constraint name, new definition, text the NEW definition contains and
+#  the OLD one lacks, text identifying which existing CHECK to replace)
+_WIDEN = [
+    ("users", "ck_users_role",
+     "role IN ('admin','mine_manager','safety_officer','environmental_officer','government_officer')",
+     "government_officer", "role"),
+    ("role_invitations", "ck_role_invitations_role",
+     "role IN ('admin','mine_manager','safety_officer','environmental_officer','government_officer')",
+     "government_officer", "role"),
+    ("corrective_actions", "ck_actions_has_source",
+     "incident_id IS NOT NULL OR inspection_id IS NOT NULL OR alert_id IS NOT NULL",
+     "alert_id", "incident_id"),
+]
+
+
+def _widen_check_constraints(engine: Engine) -> list[str]:
+    """WIDEN (never narrow) a few CHECK constraints on PostgreSQL.
+
+    New values (the government_officer role, alert-sourced corrective actions)
+    would otherwise be rejected by constraints created before this release.
+    Existing constraints are found by DEFINITION, not by name, because the
+    production tables may have been created by an earlier SQL file. The new
+    rule is a strict superset of the old one, so no existing row can violate it.
+    SQLite (dev/tests) builds from the models and needs nothing.
+    """
+    changes: list[str] = []
+    if engine.dialect.name != "postgresql":
+        return changes
+    for table, name, definition, marker, identifies in _WIDEN:
+        try:
+            with engine.begin() as conn:
+                rows = conn.execute(text(
+                    "SELECT c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint c "
+                    "JOIN pg_class t ON t.oid = c.conrelid WHERE c.contype = 'c' AND t.relname = :t"
+                ), {"t": table}).fetchall()
+                if not rows and table not in inspect(engine).get_table_names():
+                    continue
+                if any(marker in (d or "") for _, d in rows):
+                    continue  # already wide enough
+                targets = [n for n, d in rows if identifies in (d or "")]
+                for n in targets:
+                    conn.execute(text(f'ALTER TABLE "{table}" DROP CONSTRAINT "{n}"'))
+                conn.execute(text(
+                    f'ALTER TABLE "{table}" ADD CONSTRAINT "{name}" CHECK ({definition})'
+                ))
+                changes.append(f"{table}.{name} widened")
+                logger.warning("Schema self-heal: widened %s.%s", table, name)
+        except Exception as exc:  # noqa: BLE001 - never block start-up
+            logger.error("Constraint widening failed for %s.%s: %s", table, name, exc)
     return changes

@@ -13,7 +13,8 @@ import {
 const ROLE_OPTIONS = [
   { value: 'safety_officer', label: 'Safety Officer' },
   { value: 'mine_manager', label: 'Mine Manager' },
-  { value: 'environmental_officer', label: 'Government Officer' },
+  { value: 'environmental_officer', label: 'Environmental Officer' },
+  { value: 'government_officer', label: 'Government Officer (read-only oversight)' },
   { value: 'admin', label: 'Administrator' },
 ] as const
 
@@ -25,9 +26,14 @@ const ROLE_META: Record<string, { label: string; tone: 'ok' | 'warn' | 'danger' 
     scope: 'Platform administration only: users, the mine registry and the sensor-device registry. Administrators cannot file inspections, resolve alerts, close corrective actions or touch telemetry.',
   },
   environmental_officer: {
-    label: 'Government Officer',
+    label: 'Environmental Officer',
     tone: 'warn',
-    scope: 'Environment readings, compliance rules, alerts and corrective actions — limited to the mines assigned to them.',
+    scope: 'Environmental monitoring, environmental alerts and incidents, environmental inspections, compliance rules and corrective actions — limited to the mines assigned to them.',
+  },
+  government_officer: {
+    label: 'Government Officer',
+    tone: 'info',
+    scope: 'Read-only regulatory oversight of the mines assigned to them (alerts, incidents, inspections, compliance, corrective actions, reports). Cannot create or change operational records.',
   },
   mine_manager: {
     label: 'Mine Manager',
@@ -46,7 +52,8 @@ type TabValue = 'all' | User['role']
 const ROLE_TABS: { value: TabValue; label: string; short: string }[] = [
   { value: 'all', label: 'All users', short: 'All' },
   { value: 'admin', label: 'Admin', short: 'Admin' },
-  { value: 'environmental_officer', label: 'Government Officer', short: 'Gov. Officer' },
+  { value: 'environmental_officer', label: 'Environmental Officer', short: 'Environmental' },
+  { value: 'government_officer', label: 'Government Officer', short: 'Gov. Officer' },
   { value: 'mine_manager', label: 'Mine Manager', short: 'Mine Mgr' },
   { value: 'safety_officer', label: 'Safety Officer', short: 'Safety' },
 ]

@@ -10,7 +10,8 @@ const ROLE_LABEL: Record<string, string> = {
   admin: 'Platform Administrators',
   mine_manager: 'Mine Managers',
   safety_officer: 'Safety Officers',
-  environmental_officer: 'Government Officers',
+  environmental_officer: 'Environmental Officers',
+  government_officer: 'Government Officers',
 }
 
 /** Administrator landing page: platform state only, never mine operations. */

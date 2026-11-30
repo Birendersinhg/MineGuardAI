@@ -7,7 +7,7 @@ export interface Paginated<T> {
   limit: number
 }
 
-export type Role = 'admin' | 'mine_manager' | 'safety_officer' | 'environmental_officer'
+export type Role = 'admin' | 'mine_manager' | 'safety_officer' | 'environmental_officer' | 'government_officer'
 
 /** Directory totals per role, used by the Users page tabs. */
 export interface RoleCounts {
@@ -246,7 +246,17 @@ export interface Alert {
   resolved_at: string | null
   created_at: string
   updated_at: string
+  // collaboration workflow
+  department?: 'safety' | 'environmental' | string | null
+  lifecycle?: AlertLifecycle | null
+  investigation_notes?: string | null
+  escalation_level?: number
+  dismissed_reason?: string | null
 }
+
+export type AlertLifecycle =
+  | 'new' | 'acknowledged' | 'investigating' | 'action_required'
+  | 'pending_verification' | 'resolved' | 'dismissed'
 
 export interface Incident {
   id: string
@@ -262,6 +272,11 @@ export interface Incident {
   resolved_at: string | null
   created_at: string
   updated_at: string
+  assigned_to_id?: string | null
+  department?: string | null
+  location?: string | null
+  investigation_notes?: string | null
+  closed_by_id?: string | null
 }
 
 export interface Inspection {
@@ -286,6 +301,14 @@ export interface CorrectiveAction {
   id: string
   incident_id: string | null
   inspection_id: string | null
+  alert_id?: string | null
+  mine_id?: string | null
+  department?: string | null
+  lifecycle?: 'open' | 'assigned' | 'in_progress' | 'submitted_for_verification' | 'overdue' | 'completed' | null
+  submitted_at?: string | null
+  verified_by_id?: string | null
+  verified_at?: string | null
+  verification_notes?: string | null
   description: string
   assigned_to_id: string | null
   priority: Severity
@@ -457,3 +480,40 @@ export interface DashboardSummary {
   generated_at: string
   data_note: string
 }
+
+
+// ---- Collaboration: notifications, timeline, role panels ----
+export interface InboxNotification {
+  id: string
+  mine_id: string | null
+  category: string
+  title: string
+  body: string | null
+  severity: string
+  entity_type: string | null
+  entity_id: string | null
+  read_at: string | null
+  created_at: string
+  link: string | null
+}
+
+export interface TimelineEvent {
+  seq: number
+  action: string
+  actor_role: string | null
+  actor_name: string | null
+  at: string
+  detail: Record<string, unknown>
+}
+
+export interface RolePanelMetric { key: string; label: string; value: number; tone: 'neutral' | 'warn' | 'danger' }
+
+export interface RolePanels {
+  role: Role
+  metrics: RolePanelMetric[]
+  latest_readings?: { parameter: string; value: number; unit: string; status: string; threshold: number | null; recorded_at: string }[]
+  by_department?: Record<string, { alerts: number; incidents: number; actions: number }>
+  mines?: { mine_id: string; mine: string; open_alerts: number; critical_alerts: number; unresolved_incidents: number; overdue_actions: number }[]
+}
+
+export interface StaffMember { id: string; name: string; role: Role }

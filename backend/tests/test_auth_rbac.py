@@ -93,9 +93,10 @@ def test_environmental_officer_manages_rules_but_not_mines(client, as_role):
     })
     assert r.status_code == 403
 
-    # and cannot report an incident
-    r = client.post("/api/incidents", json={"mine_id": "m-test-0001", "title": "No"})
-    assert r.status_code == 403
+    # but CAN report an environmental incident (collaboration workflow)
+    r = client.post("/api/incidents", json={
+        "mine_id": "m-test-0001", "title": "Env report", "category": "gas"})
+    assert r.status_code == 201 and r.json()["department"] == "environmental"
 
     client.delete(f"/api/compliance-rules/{rule_id}")
 

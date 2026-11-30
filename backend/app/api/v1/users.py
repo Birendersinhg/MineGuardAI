@@ -64,12 +64,13 @@ _TEMP_ALPHABET = (
 
 TEMP_PASSWORD_LENGTH = 16
 
-# The four platform roles, in display order (administrators first).
+# The platform roles, in display order (administrators first).
 USER_ROLES: tuple[str, ...] = (
     "admin",
     "environmental_officer",
     "mine_manager",
     "safety_officer",
+    "government_officer",
 )
 
 

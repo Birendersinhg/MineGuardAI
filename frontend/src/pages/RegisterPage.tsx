@@ -9,7 +9,8 @@ const ROLE_LABEL: Record<string, string> = {
   admin: 'Administrator',
   mine_manager: 'Mine Manager',
   safety_officer: 'Safety Officer',
-  environmental_officer: 'Government Officer',
+  environmental_officer: 'Environmental Officer',
+  government_officer: 'Government Officer',
 }
 
 /**

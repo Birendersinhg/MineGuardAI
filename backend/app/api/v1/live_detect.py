@@ -594,7 +594,29 @@ def detect_live_frame(
     alerts_out: list[dict[str, Any]] = []
     annotated_obj = None
 
+    # Temporal confirmation: a PPE violation becomes persistent only after it is
+    # seen in N of the last M frames of this camera session. Current-frame
+    # detections are always returned; nothing already confirmed is ever erased.
+    from app.services import ppe_confirm
+
+    confirmed = ppe_confirm.update(
+        camera_id,
+        {f.detected_class.lower() for f in findings
+         if f.status == "violation" and f.alert and f.detected_class},
+    )
+
     for f in findings:
+        if (f.status == "violation" and f.alert and f.detected_class
+                and f.detected_class.lower() not in confirmed):
+            events_out.append({
+                "camera_event_id": None,
+                "event_type": f.event_type,
+                "rule": f.rule,
+                "ppe_status": "undetermined",
+                "recorded": False,
+                "reason": "awaiting_confirmation",
+            })
+            continue
         # Attribute zone/crowd rules to the best real detection (same as video path).
         if f.detected_class is not None:
             subject, top_conf = f.detected_class, (f.confidence or 0.0)

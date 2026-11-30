@@ -45,7 +45,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    # Roles: admin | mine_manager | safety_officer | environmental_officer
+    # Roles: admin | mine_manager | safety_officer | environmental_officer | government_officer (read-only oversight)
     role: Mapped[str] = mapped_column(String(40), nullable=False, default="safety_officer")
     hashed_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # When Supabase Auth is used, this links the row to auth.users.id.
@@ -79,7 +79,7 @@ class User(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('admin','mine_manager','safety_officer','environmental_officer')",
+            "role IN ('admin','mine_manager','safety_officer','environmental_officer','government_officer')",
             name="ck_users_role",
         ),
     )
@@ -182,7 +182,7 @@ class RoleInvitation(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('admin','mine_manager','safety_officer','environmental_officer')",
+            "role IN ('admin','mine_manager','safety_officer','environmental_officer','government_officer')",
             name="ck_role_invitations_role",
         ),
     )
@@ -374,11 +374,34 @@ class Alert(Base):
     assigned_to_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # --- Collaboration workflow (additive, nullable; `status` keeps its legacy
+    # 4 values so old rows and DB CHECK constraints stay valid) ---------------
+    # Responsible department: safety | environmental | operations | platform
+    department: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    # Finer stage layered over status: action_required | pending_verification
+    stage: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    investigation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalation_level: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A dismissed false positive is status='resolved' + dismissed_reason set.
+    dismissed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dismissed_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
     mine = relationship("Mine", back_populates="alerts")
     assigned_to = relationship("User", foreign_keys=[assigned_to_id])
+
+    @property
+    def lifecycle(self) -> str:
+        """new | acknowledged | investigating | action_required |
+        pending_verification | resolved | dismissed (derived; see services.workflow)."""
+        if self.status == "resolved":
+            return "dismissed" if self.dismissed_reason else "resolved"
+        if self.status == "investigating" and self.stage in ("action_required", "pending_verification"):
+            return self.stage
+        return self.status
 
     __table_args__ = (
         CheckConstraint("severity IN ('low','medium','high','critical')", name="ck_alerts_severity"),
@@ -406,11 +429,19 @@ class Incident(Base):
     evidence_ref: Mapped[str | None] = mapped_column(String(500), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # --- Collaboration workflow (additive, nullable) -------------------------
+    assigned_to_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    department: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    investigation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closed_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
     mine = relationship("Mine", back_populates="incidents")
     reported_by = relationship("User", foreign_keys=[reported_by_id])
+    assigned_to = relationship("User", foreign_keys=[assigned_to_id])
     corrective_actions = relationship("CorrectiveAction", back_populates="incident")
 
     __table_args__ = (
@@ -494,6 +525,18 @@ class CorrectiveAction(Base):
     due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completion_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # --- Collaboration workflow (additive, nullable) -------------------------
+    # Alert-sourced actions have no incident/inspection, so the mine is stored.
+    mine_id: Mapped[str | None] = mapped_column(ForeignKey("mines.id", ondelete="SET NULL"), nullable=True, index=True)
+    alert_id: Mapped[str | None] = mapped_column(ForeignKey("alerts.id", ondelete="SET NULL"), nullable=True, index=True)
+    department: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    created_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # De-duplication key for auto-created actions (e.g. "inspection:<id>").
+    source_key: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
 
@@ -501,11 +544,24 @@ class CorrectiveAction(Base):
     inspection = relationship("Inspection", back_populates="corrective_actions")
     assigned_to = relationship("User", foreign_keys=[assigned_to_id])
 
+    @property
+    def lifecycle(self) -> str:
+        """open | assigned | in_progress | submitted_for_verification | overdue | completed."""
+        if self.status == "completed":
+            return "completed"
+        if self.status == "overdue":
+            return "overdue"
+        if self.submitted_at is not None:
+            return "submitted_for_verification"
+        if self.status == "in_progress":
+            return "in_progress"
+        return "assigned" if self.assigned_to_id else "open"
+
     __table_args__ = (
         CheckConstraint("priority IN ('low','medium','high','critical')", name="ck_actions_priority"),
         CheckConstraint("status IN ('pending','in_progress','completed','overdue')", name="ck_actions_status"),
         CheckConstraint(
-            "incident_id IS NOT NULL OR inspection_id IS NOT NULL",
+            "incident_id IS NOT NULL OR inspection_id IS NOT NULL OR alert_id IS NOT NULL",
             name="ck_actions_has_source",
         ),
     )

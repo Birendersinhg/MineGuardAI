@@ -108,6 +108,18 @@ class Settings(BaseSettings):
         '{"no-hardhat": 0.30, "no-safety vest": 0.30, "no-gloves": 0.33,'
         ' "no-goggles": 0.35, "no-mask": 0.35, "fall-detected": 0.45}'
     )
+    # --- Collaboration workflow: escalation (PLACEHOLDER defaults, not regulatory
+    # deadlines; the operator/compliance officer must set the real values) -----
+    ESCALATE_CRITICAL_MINUTES: int = 15   # unacknowledged critical alert -> manager
+    ESCALATE_HIGH_MINUTES: int = 60       # unacknowledged high alert -> manager
+    # Shared secret for POST /api/internal/escalate (external scheduler).
+    # Empty = endpoint disabled.
+    ESCALATION_TOKEN: str = ""
+    # PPE violation confirmation: a class must be seen in >= PPE_CONFIRM_HITS of
+    # the last PPE_CONFIRM_WINDOW live frames of a session before it becomes a
+    # persistent violation. Set PPE_CONFIRM_HITS=1 to disable the confirmation.
+    PPE_CONFIRM_HITS: int = 2
+    PPE_CONFIRM_WINDOW: int = 4
     # --- EXPERIMENTAL YOLO-World detector (OPT-IN; never the default) -------
     # AI_DETECTOR="yolo_world" selects the open-vocabulary YOLO-World model
     # (custom_yolov8s_mining.pt, six text classes) for image/video/live

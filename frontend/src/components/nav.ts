@@ -58,7 +58,8 @@ const ADMIN_NAV: NavGroup[] = [
 ]
 
 /**
- * Operational navigation (Mine Manager / Safety Officer / Government Officer).
+ * Operational navigation (Mine Manager / Safety Officer / Environmental Officer / Government Officer).
+ * Items are filtered per role by `roles`; the backend enforces the same rules independently.
  * Same grouping language as the admin shell, but for mine-safety work.
  */
 const OPERATIONAL_NAV: NavGroup[] = [
@@ -66,11 +67,12 @@ const OPERATIONAL_NAV: NavGroup[] = [
   {
     section: 'Operations',
     items: [
-      { to: '/live-detection', label: 'Live Detection', icon: 'live' },
-      { to: '/alerts', label: 'Alerts', icon: 'alerts', alertOf: 'alerts' },
-      { to: '/camera-events', label: 'Camera Events', icon: 'camera' },
-      { to: '/incidents', label: 'Incidents', icon: 'incidents',
+      { to: '/live-detection', label: 'Live Detection', icon: 'live',
         roles: ['mine_manager', 'safety_officer'] },
+      { to: '/alerts', label: 'Alerts', icon: 'alerts', alertOf: 'alerts' },
+      { to: '/camera-events', label: 'Camera Events', icon: 'camera',
+        roles: ['mine_manager', 'safety_officer', 'government_officer'] },
+      { to: '/incidents', label: 'Incidents & Reports', icon: 'incidents' },
       { to: '/governance/emergency', label: 'Emergency', icon: 'emergency',
         alertOf: 'emergencies' },
       { to: '/zones', label: 'Restricted Zones', icon: 'zones',
@@ -85,7 +87,7 @@ const OPERATIONAL_NAV: NavGroup[] = [
     items: [
       { to: '/inspections', label: 'Inspections', icon: 'inspections' },
       { to: '/governance/offline-inspections', label: 'Field Inspections', icon: 'offline',
-        roles: ['mine_manager', 'safety_officer'] },
+        roles: ['mine_manager', 'safety_officer', 'environmental_officer'] },
       { to: '/governance/compliance', label: 'Compliance Status', icon: 'compliance' },
       { to: '/compliance', label: 'Compliance Rules', icon: 'rules' },
       { to: '/corrective-actions', label: 'Corrective Actions', icon: 'actions' },
@@ -137,7 +139,7 @@ export const ROUTE_TITLES: Record<string, string> = {
   '/environment': 'Environmental Monitoring',
   '/compliance': 'Compliance Rules',
   '/alerts': 'Alerts',
-  '/incidents': 'Incidents',
+  '/incidents': 'Incidents & Reports',
   '/inspections': 'Inspections',
   '/governance/offline-inspections': 'Field Inspections (offline)',
   '/governance/ai-tools': 'AI Tools',

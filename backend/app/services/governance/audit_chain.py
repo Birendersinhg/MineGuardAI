@@ -42,8 +42,10 @@ def append_event(
     entity_id: str | None = None,
     mine_id: str | None = None,
     payload: dict | None = None,
+    commit: bool = True,
 ) -> AuditEvent:
-    """Append one event to the chain (commits).
+    """Append one event to the chain (commits unless commit=False, which only
+    flushes so a multi-step workflow can stay a single transaction).
 
     The payload also carries an ``_actor`` snapshot (email + name). When an
     account is permanently deleted, its ``actor_id`` foreign key is set to
@@ -89,8 +91,11 @@ def append_event(
         event_hash=event_hash,
     )
     db.add(event)
-    db.commit()
-    db.refresh(event)
+    if commit:
+        db.commit()
+        db.refresh(event)
+    else:
+        db.flush()
     return event
 
 

@@ -21,6 +21,7 @@ class IncidentBase(BaseModel):
     evidence_ref: str | None = Field(default=None, max_length=500)
     reported_by_id: str | None = None
     occurred_at: datetime | None = None
+    location: str | None = Field(default=None, max_length=255)
 
 
 class IncidentCreate(IncidentBase):
@@ -35,6 +36,9 @@ class IncidentUpdate(BaseModel):
     status: IncidentStatus | None = None
     evidence_ref: str | None = Field(default=None, max_length=500)
     reported_by_id: str | None = None
+    assigned_to_id: str | None = None
+    location: str | None = Field(default=None, max_length=255)
+    investigation_notes: str | None = Field(default=None, max_length=4000)
 
 
 class IncidentResponse(IncidentBase):
@@ -44,3 +48,8 @@ class IncidentResponse(IncidentBase):
     resolved_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    assigned_to_id: str | None = None
+    department: str | None = None
+    investigation_notes: str | None = None
+    closed_by_id: str | None = None
+    closed_at: datetime | None = None

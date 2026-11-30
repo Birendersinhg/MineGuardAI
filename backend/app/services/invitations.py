@@ -28,7 +28,7 @@ from app.core.security import hash_password, verify_password
 from app.database.models import RoleInvitation
 
 # Roles an Administrator may invite (the full privileged set).
-INVITABLE_ROLES = ("admin", "environmental_officer", "mine_manager", "safety_officer")
+INVITABLE_ROLES = ("admin", "environmental_officer", "mine_manager", "safety_officer", "government_officer")
 
 # Unambiguous alphabet: no 0/O/1/I/L look-alikes (codes are shared by hand).
 _CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"

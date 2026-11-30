@@ -37,7 +37,8 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 ROLE_LABELS: dict[str, str] = {
     "admin": "Platform Administrator",
-    "environmental_officer": "Government Officer",
+    "environmental_officer": "Environmental Officer",
+    "government_officer": "Government Officer",
     "mine_manager": "Mine Manager",
     "safety_officer": "Safety Officer",
 }
@@ -266,6 +267,7 @@ def role_permissions(db: DbSession) -> dict:
         "mine_manager": "Only mines where the user is registered as manager (mines.manager_id).",
         "safety_officer": "Only mines in the user's permitted mine list.",
         "environmental_officer": "Only mines in the user's permitted mine list.",
+        "government_officer": "Read-only oversight of the mines in the user's permitted mine list.",
     }
     return {
         "roles": [
@@ -317,7 +319,7 @@ def effective_config() -> dict:
             "mode": "invitation_code_only",
             "invitation_expiry_hours": settings.INVITATION_EXPIRY_HOURS,
             "public_signup": False,
-            "invitable_roles": ["admin", "environmental_officer", "mine_manager", "safety_officer"],
+            "invitable_roles": ["admin", "environmental_officer", "mine_manager", "safety_officer", "government_officer"],
         },
         "session_security": {
             "auth_provider": settings.AUTH_PROVIDER,

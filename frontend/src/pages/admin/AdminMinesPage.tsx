@@ -8,7 +8,7 @@ import {
   Badge, EmptyState, ErrorState, Loading, Modal, PageHeader, StatusBadge, useToast,
 } from '../../components/ui'
 
-const OFFICER_ROLES = ['safety_officer', 'environmental_officer']
+const OFFICER_ROLES = ['safety_officer', 'environmental_officer', 'government_officer']
 
 type MineForm = {
   name: string

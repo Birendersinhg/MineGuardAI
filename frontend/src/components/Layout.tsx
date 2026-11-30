@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useMineSelection } from '../context/MineSelectionContext'
-import { governanceApi } from '../api/endpoints'
+import { collabApi, governanceApi } from '../api/endpoints'
 import type { Mine } from '../api/types'
 import { NavIcon } from './NavIcon'
 import { ROUTE_TITLES, navForRole } from './nav'
@@ -17,7 +17,8 @@ export default function Layout() {
   // Live counts for the attention dots (only when signed in).
   const [hasActiveAlerts, setHasActiveAlerts] = useState(false)
   const [hasOpenEmergencies, setHasOpenEmergencies] = useState(false)
-  const [hasUnread, setHasUnread] = useState(false)
+  const [unread, setUnread] = useState(0)
+  const hasUnread = unread > 0
 
   const nav = useMemo(() => navForRole(user?.role), [user?.role])
 
@@ -27,16 +28,17 @@ export default function Layout() {
     Promise.all([
       governanceApi.alertsStatus().catch(() => null),
       governanceApi.emergencyStatus().catch(() => null),
-      governanceApi.unreadStatus().catch(() => null),
-    ]).then(([alerts, emergencies, unread]) => {
+      collabApi.unreadCount().catch(() => null),
+    ]).then(([alerts, emergencies, unreadRes]) => {
       if (cancelled) return
       setHasActiveAlerts(!!alerts?.has_active)
       setHasOpenEmergencies(!!emergencies?.has_open)
-      setHasUnread(!!unread?.has_unread)
+      setUnread(unreadRes?.unread ?? 0)
     })
     const t = window.setInterval(() => {
       governanceApi.alertsStatus().then((a) => setHasActiveAlerts(!!a?.has_active)).catch(() => {})
-    }, 60_000)
+      collabApi.unreadCount().then((c) => setUnread(c.unread)).catch(() => {})
+    }, 45_000)
     return () => { cancelled = true; window.clearInterval(t) }
   }, [user])
 
@@ -136,7 +138,7 @@ export default function Layout() {
                   aria-label={`Notifications${hasUnread ? ' — unread items' : ''}`}
                   title="Notifications"
                 >
-                  🔔
+                  🔔{unread > 0 && <span className="bell-count" style={{ marginLeft: 4, fontSize: 11, fontWeight: 700, background: '#dc2626', color: '#fff', borderRadius: 10, padding: '0 6px' }}>{unread > 99 ? '99+' : unread}</span>}
                 </NavLink>
               </>
             )}

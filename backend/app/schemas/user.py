@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-UserRole = Literal["admin", "mine_manager", "safety_officer", "environmental_officer"]
+UserRole = Literal["admin", "mine_manager", "safety_officer", "environmental_officer", "government_officer"]
 
 
 def _uuid() -> str:

@@ -229,6 +229,8 @@ def start_inspection_from_template(
     template = db.get(InspectionTemplate, template_id)
     if template is None or not template.is_active:
         raise HTTPException(status_code=404, detail="Template not found or inactive.")
+    from app.services import workflow as _wf
+    _wf.ensure_inspection_type_allowed(user, template.inspection_type)
 
     now = datetime.now(timezone.utc)
     inspection = Inspection(
@@ -308,17 +310,25 @@ def submit_inspection(inspection_id: str, db: DbSession, user: CurrentUser):
     items = db.execute(
         select(InspectionChecklistItem).where(InspectionChecklistItem.inspection_id == inspection_id)
     ).scalars().all()
+    from app.services import workflow as _wf
+    _wf.ensure_inspection_type_allowed(user, insp.inspection_type)
     rollup = inspection_svc.rollup_compliance(items)
     insp.compliance_result = rollup
     insp.status = "completed"
     insp.completed_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(insp)
+    # A failed inspection creates/links corrective actions (deduped per finding)
+    # in the SAME transaction as the completion and its audit record.
+    failed = [i for i in items if i.result == "fail"]
+    created = _wf.on_inspection_failed(db, insp, user, failed_items=failed)
     audit_chain.append_event(
         db, actor_id=user.id, actor_role=user.role, action="inspection.submit",
         entity_type="inspection", entity_id=inspection_id, mine_id=insp.mine_id,
-        payload={"compliance_result": rollup, "items": len(items)},
+        payload={"compliance_result": rollup, "items": len(items),
+                 "corrective_actions_created": len(created)},
+        commit=False,
     )
+    db.commit()
+    db.refresh(insp)
     return {"inspection_id": inspection_id, "compliance_result": rollup, "items": len(items)}
 
 
@@ -352,6 +362,7 @@ def transition_review_status(inspection_id: str, payload: dict, db: DbSession, u
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     _ensure_mine_scope_obj(user, mine, db)
+    previous_review_status = insp.review_status
     insp.review_status = target
     if target in ("under_review", "approved", "rejected", "closed"):
         insp.reviewed_by_id = user.id
@@ -363,7 +374,7 @@ def transition_review_status(inspection_id: str, payload: dict, db: DbSession, u
     audit_chain.append_event(
         db, actor_id=user.id, actor_role=user.role, action=f"inspection.review.{target}",
         entity_type="inspection", entity_id=inspection_id, mine_id=insp.mine_id,
-        payload={"from": insp.review_status, "to": target},
+        payload={"from": previous_review_status, "to": target},
     )
     return ReviewTransitionOut(
         inspection_id=insp.id,
@@ -1296,9 +1307,8 @@ notifications_router = APIRouter(
 
 @notifications_router.get("", response_model=list[NotificationOut])
 def list_notifications(db: DbSession, user: CurrentUser, unread_only: bool = False):
-    stmt = select(Notification).where(
-        (Notification.user_id == user.id) | (Notification.user_id.is_(None))
-    )
+    from app.api.v1.collab import _inbox_filter  # scoped: own + in-scope broadcasts only
+    stmt = select(Notification).where(_inbox_filter(db, user))
     if unread_only:
         stmt = stmt.where(Notification.read_at.is_(None))
     return db.execute(stmt.order_by(Notification.created_at.desc()).limit(100)).scalars().all()
@@ -1307,10 +1317,10 @@ def list_notifications(db: DbSession, user: CurrentUser, unread_only: bool = Fal
 @notifications_router.post("/read", status_code=204)
 def mark_read(payload: dict, db: DbSession, user: CurrentUser):
     ids = payload.get("ids", [])
-    rows = db.execute(select(Notification).where(Notification.id.in_(ids))).scalars().all()
+    from app.api.v1.collab import _inbox_filter
+    rows = db.execute(select(Notification).where(Notification.id.in_(ids), _inbox_filter(db, user))).scalars().all()
     for n in rows:
-        if n.user_id in (None, user.id):
-            n.read_at = datetime.now(timezone.utc)
+        n.read_at = datetime.now(timezone.utc)
     db.commit()
 
 
@@ -1318,7 +1328,10 @@ def mark_read(payload: dict, db: DbSession, user: CurrentUser):
                            dependencies=[Depends(roles.write_access("corrective_actions"))])
 def escalate_overdue(db: DbSession, user: CurrentUser):
     """Lazy escalation sweep — no background daemon; called by UI/dashboards."""
-    return sla_svc.escalate_overdue(db)
+    from app.core.mine_scope import visible_mine_ids
+    from app.services import workflow
+    workflow.escalate(db, visible_mine_ids(db, user))   # mine-scoped; notifies assignee + manager + officers
+    return []
 
 
 # ===========================================================================

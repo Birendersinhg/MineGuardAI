@@ -44,3 +44,24 @@ class AlertResponse(AlertBase):
     resolved_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    # Collaboration workflow (derived/optional so old rows serialise fine)
+    department: str | None = None
+    lifecycle: str | None = None
+    investigation_notes: str | None = None
+    escalation_level: int = 0
+    escalated_at: datetime | None = None
+    dismissed_reason: str | None = None
+
+
+class AlertTransition(BaseModel):
+    to: Literal["acknowledged", "investigating", "action_required",
+                "pending_verification", "resolved"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class AlertDismiss(BaseModel):
+    reason: str = Field(min_length=5, max_length=2000)
+
+
+class AlertAssign(BaseModel):
+    assigned_to_id: str | None = None

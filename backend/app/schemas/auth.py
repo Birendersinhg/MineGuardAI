@@ -86,7 +86,7 @@ class InvitationUserCreate(BaseModel):
     their own password. The account always receives the invitation's role.
     """
 
-    role: Literal["admin", "environmental_officer", "mine_manager", "safety_officer"]
+    role: Literal["admin", "environmental_officer", "mine_manager", "safety_officer", "government_officer"]
     full_name: str = Field(min_length=1, max_length=255)
     email: str = Field(min_length=5, max_length=255)
 

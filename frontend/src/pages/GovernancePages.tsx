@@ -6,10 +6,11 @@
  * pages (InspectionsPage, etc.) are untouched.
  */
 import { useState } from 'react'
-import { governanceApi } from '../api/endpoints'
+import { useNavigate } from 'react-router-dom'
+import { collabApi, governanceApi } from '../api/endpoints'
 import type {
   AiCapability, AuditEvent, ComplianceSummary, ContractorDocument, Emergency,
-  GovernanceNotification, GovernanceTemplate, Geofence, RiskScore, SensorDevice,
+  GovernanceTemplate, Geofence, RiskScore, SensorDevice,
   TelemetryReading,
 } from '../api/endpoints'
 import { useApiResource } from '../hooks/useApiResource'
@@ -20,7 +21,7 @@ import {
 } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 import { minesApi } from '../api/endpoints'
-import type { Mine } from '../api/types'
+import type { InboxNotification, Mine } from '../api/types'
 import MineMap from '../components/MineMap'
 
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | 'info' | 'muted' {
@@ -516,37 +517,40 @@ export function AuditLogPage() {
 // ---------------------------------------------------------------------------
 
 export function NotificationsPage() {
-  const { data, loading, error, refetch } = useApiResource(() => governanceApi.notifications(), [])
+  const navigate = useNavigate()
+  const { data, loading, error, refetch } = useApiResource(() => collabApi.notifications(), [])
   const [busy, setBusy] = useState(false)
 
   if (loading) return <div className="page"><PageHeader title="Notifications" /><Skeleton lines={3} /></div>
   if (error) return <div className="page"><ErrorState message={error} onRetry={refetch} /></div>
 
-  async function markAllRead() {
-    const unread = (data as GovernanceNotification[] | undefined ?? []).filter((n) => !n.read_at).map((n) => n.id)
-    if (!unread.length) return
-    setBusy(true)
-    try { await governanceApi.markRead(unread); refetch() } finally { setBusy(false) }
-  }
-
-  const list = (data as GovernanceNotification[] | undefined) ?? []
+  const list = data ?? []
   const unreadCount = list.filter((n) => !n.read_at).length
 
+  async function markAllRead() {
+    setBusy(true)
+    try { await collabApi.markAllRead(); refetch() } finally { setBusy(false) }
+  }
+  async function open(n: InboxNotification) {
+    if (!n.read_at) { try { await collabApi.markRead([n.id]) } catch { /* ignore */ } }
+    if (n.link) navigate(n.link); else refetch()
+  }
+
   const CATEGORY_TONE: Record<string, 'ok' | 'warn' | 'danger' | 'info' | 'muted'> = {
-    emergency: 'danger', overdue_action: 'warn', ppe: 'danger',
-    compliance: 'warn', inspection: 'info', system: 'muted',
+    emergency: 'danger', escalation: 'danger', overdue_action: 'danger', alert: 'warn', incident: 'warn',
+    corrective_action: 'info', verification: 'info', inspection: 'info', ppe: 'danger', compliance: 'warn', system: 'muted',
   }
   const CAT_LABEL: Record<string, string> = {
-    emergency: 'Emergency', overdue_action: 'Corrective action',
-    ppe: 'PPE violation', compliance: 'Compliance',
-    inspection: 'Inspection', system: 'System',
+    emergency: 'Emergency', escalation: 'Escalated', overdue_action: 'Overdue action', alert: 'Alert',
+    incident: 'Incident', corrective_action: 'Corrective action', verification: 'Verification',
+    inspection: 'Inspection', ppe: 'PPE violation', compliance: 'Compliance', system: 'System',
   }
 
   return (
     <div className="page">
       <PageHeader
         title="Notifications"
-        subtitle="Centralized alerts respecting mine-level permissions"
+        subtitle="Work routed to you by responsibility and mine assignment — click an item to open the record"
         actions={
           <>
             <Badge text={unreadCount ? `${unreadCount} UNREAD` : 'ALL READ'} tone={unreadCount ? 'danger' : 'ok'} dot />
@@ -555,19 +559,21 @@ export function NotificationsPage() {
         }
       />
       {list.length === 0
-        ? <EmptyState title="Inbox empty" message="No notifications. You will be notified here about emergencies, overdue corrective actions and review outcomes."
-        />
+        ? <EmptyState title="Inbox empty" message="Nothing needs your attention. You will be notified here about alerts, incidents, assigned actions, inspections, verification requests and escalations." />
         : (
           <div>
             {list.map((n) => (
               <div key={n.id} className={`card${!n.read_at ? ' card-danger' : ''}`}
-                style={{ padding: '.8rem 1rem', marginBottom: 8, opacity: n.read_at ? 0.72 : 1 }}>
+                style={{ padding: '.8rem 1rem', marginBottom: 8, opacity: n.read_at ? 0.72 : 1, cursor: n.link ? 'pointer' : 'default' }}
+                onClick={() => open(n)} role="button" tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter') open(n) }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
                   <Badge text={CAT_LABEL[n.category] ?? n.category} tone={CATEGORY_TONE[n.category] ?? 'muted'} dot={!n.read_at} />
                   <strong>{n.title}</strong>
                   <span className="muted" style={{ fontSize: 12, marginLeft: 'auto' }}>{new Date(n.created_at).toLocaleString()}</span>
                 </div>
                 {n.body && <div className="muted" style={{ marginTop: 4, fontSize: '.84rem' }}>{n.body}</div>}
+                {n.link && <div style={{ marginTop: 4, fontSize: '.8rem' }}>Open record →</div>}
               </div>
             ))}
           </div>

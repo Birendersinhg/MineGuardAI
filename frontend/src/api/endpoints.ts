@@ -16,7 +16,11 @@ import type {
   InvitationSummary,
   InvitationValidate,
   Incident,
+  InboxNotification,
   Inspection,
+  RolePanels,
+  StaffMember,
+  TimelineEvent,
   LoginOtpStartResponse,
   LoginResponse,
   Mine,
@@ -139,7 +143,24 @@ export const alertsApi = {
   get: (id: string) => api.get<Alert>(`/api/alerts/${id}`),
   create: (body: Partial<Alert>) => api.post<Alert>('/api/alerts', body),
   update: (id: string, body: Partial<Alert>) => api.patch<Alert>(`/api/alerts/${id}`, body),
-  delete: (id: string) => api.delete<void>(`/api/alerts/${id}`),
+  /** Lifecycle step (role/department checked server-side). */
+  transition: (id: string, to: 'acknowledged' | 'investigating' | 'action_required' | 'pending_verification' | 'resolved', note?: string) =>
+    api.post<Alert>(`/api/alerts/${id}/transition`, { to, note: note || null }),
+  dismiss: (id: string, reason: string) => api.post<Alert>(`/api/alerts/${id}/dismiss`, { reason }),
+  assign: (id: string, assigned_to_id: string | null) =>
+    api.post<Alert>(`/api/alerts/${id}/assign`, { assigned_to_id }),
+}
+
+export const collabApi = {
+  notifications: (unreadOnly?: boolean) =>
+    api.get<InboxNotification[]>('/api/notifications', { unread_only: unreadOnly }),
+  unreadCount: () => api.get<{ unread: number }>('/api/notifications/unread-count'),
+  markRead: (ids: string[]) => api.post<void>('/api/notifications/read', { ids }),
+  markAllRead: () => api.post<void>('/api/notifications/read', { all: true }),
+  timeline: (entityType: string, entityId: string) =>
+    api.get<{ events: TimelineEvent[] }>(`/api/timeline/${entityType}/${entityId}`),
+  rolePanels: (mineId?: string) => api.get<RolePanels>('/api/dashboard/role-panels', { mine_id: mineId }),
+  staff: (mineId: string) => api.get<StaffMember[]>('/api/mine-staff', { mine_id: mineId }),
 }
 
 export const incidentsApi = {
@@ -164,7 +185,11 @@ export const actionsApi = {
   create: (body: Partial<CorrectiveAction>) => api.post<CorrectiveAction>('/api/corrective-actions', body),
   update: (id: string, body: Partial<CorrectiveAction>) =>
     api.patch<CorrectiveAction>(`/api/corrective-actions/${id}`, body),
-  delete: (id: string) => api.delete<void>(`/api/corrective-actions/${id}`),
+  /** Assignee reports the work done; completion needs a verifier. */
+  submit: (id: string, notes?: string) =>
+    api.post<CorrectiveAction>(`/api/corrective-actions/${id}/submit`, { notes: notes || null }),
+  verify: (id: string, approve: boolean, notes?: string) =>
+    api.post<CorrectiveAction>(`/api/corrective-actions/${id}/verify`, { approve, notes: notes || null }),
 }
 
 export const usersApi = {

@@ -11,6 +11,7 @@ ActionStatus = Literal["pending", "in_progress", "completed", "overdue"]
 class CorrectiveActionBase(BaseModel):
     incident_id: str | None = None
     inspection_id: str | None = None
+    alert_id: str | None = None
     description: str = Field(min_length=1)
     assigned_to_id: str | None = None
     priority: ActionPriority = "medium"
@@ -46,6 +47,16 @@ class CorrectiveActionUpdate(BaseModel):
     remarks: str | None = None
     incident_id: str | None = None
     inspection_id: str | None = None
+    alert_id: str | None = None
+
+
+class ActionVerify(BaseModel):
+    approve: bool = True
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ActionSubmit(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
 
 
 class CorrectiveActionResponse(CorrectiveActionBase):
@@ -54,3 +65,10 @@ class CorrectiveActionResponse(CorrectiveActionBase):
     id: str
     created_at: datetime
     updated_at: datetime
+    mine_id: str | None = None
+    department: str | None = None
+    lifecycle: str | None = None
+    submitted_at: datetime | None = None
+    verified_by_id: str | None = None
+    verified_at: datetime | None = None
+    verification_notes: str | None = None

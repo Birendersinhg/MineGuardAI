@@ -109,6 +109,9 @@ def process_detection(
             source_event_id=event.id,
         )
         db.add(alert)
+        db.flush()
+        from app.services import workflow
+        workflow.route_alert(db, alert)
 
     db.commit()
     db.refresh(event)
@@ -234,7 +237,10 @@ def record_yolo_events(
         # registered manager (mines.manager_id) so the responsible person sees
         # it on the Alerts page. NULL when the mine has no manager assigned —
         # the alert still exists, it is just unassigned.
-        manager_id = db.scalar(select(Mine.manager_id).where(Mine.id == mine_id))
+        # Routing: the Safety Officer(s) of this mine own PPE alerts and the Mine
+        # Manager is informed by severity (the manager owns it only when the mine
+        # has no registered safety officer). Notifications + audit are written in
+        # the SAME transaction as the event and alert.
         alert = Alert(
             mine_id=mine_id,
             alert_type="safety",
@@ -246,9 +252,11 @@ def record_yolo_events(
             source="yolo",
             status="new",
             source_event_id=event.id,
-            assigned_to_id=manager_id,
         )
         db.add(alert)
+        db.flush()
+        from app.services import workflow
+        workflow.route_alert(db, alert)
 
     db.commit()
     db.refresh(event)

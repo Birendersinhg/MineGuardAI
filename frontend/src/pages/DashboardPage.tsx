@@ -4,6 +4,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { Link } from 'react-router-dom'
+import RolePanels from '../components/RolePanels'
 import { actionsApi, dashboardApi, inspectionsApi } from '../api/endpoints'
 import { useMineSelection } from '../context/MineSelectionContext'
 import { useApiResource } from '../hooks/useApiResource'
@@ -105,6 +106,8 @@ export default function DashboardPage() {
           </div>
         }
       />
+
+      <RolePanels mineId={mineId} />
 
       {/* ---- 1. Overall status banner --------------------------------- */}
       <div className={`card ppe-summary verdict-${posture.tone === 'ok' ? 'ok' : posture.tone === 'warn' ? 'warn' : 'danger'}`}

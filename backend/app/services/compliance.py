@@ -122,6 +122,10 @@ def _generate_violation_alert(
         source_reading_id=reading.id,
     )
     db.add(alert)
+    db.flush()
+    # Environmental breach -> Environmental Officer(s) of the mine, manager by severity.
+    from app.services import workflow
+    workflow.route_alert(db, alert)
     db.commit()
     db.refresh(alert)
     return alert

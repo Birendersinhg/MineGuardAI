@@ -9,6 +9,7 @@ const ROLE_TONE: Record<string, 'ok' | 'warn' | 'info' | 'danger'> = {
   mine_manager: 'warn',
   safety_officer: 'info',
   environmental_officer: 'ok',
+  government_officer: 'info',
 }
 
 /** Read-only role/permission matrix, sourced from the backend RBAC map. */

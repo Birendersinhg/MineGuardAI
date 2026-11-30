@@ -12,7 +12,7 @@ from app.database.models import Inspection, User
 from app.database.session import get_db
 from app.schemas import InspectionCreate, InspectionResponse, InspectionUpdate
 from app.schemas.common import PaginatedResponse
-from app.services import CrudService
+from app.services import CrudService, workflow
 
 router = APIRouter(prefix="/inspections", tags=["Inspections"],
                    dependencies=[Depends(get_current_user)])
@@ -61,6 +61,7 @@ def list_inspections(
 def create_inspection(db: DbSession, payload: InspectionCreate, user: CurrentUser):
     ensure_mine_in_scope(db, user, payload.mine_id)
     _validate_inspector(db, payload.inspector_id)
+    workflow.ensure_inspection_type_allowed(user, payload.inspection_type)
     if payload.completed_at and payload.status == "scheduled":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -68,6 +69,16 @@ def create_inspection(db: DbSession, payload: InspectionCreate, user: CurrentUse
         )
     inspection = Inspection(**payload.model_dump())
     db.add(inspection)
+    db.flush()
+    workflow.audit(db, user, "inspection.create", "inspection", inspection.id, inspection.mine_id,
+                   {"type": inspection.inspection_type, "inspector_id": inspection.inspector_id,
+                    "scheduled_at": inspection.scheduled_at.isoformat() if inspection.scheduled_at else None})
+    workflow.notify(db, [inspection.inspector_id], mine_id=inspection.mine_id, category="inspection",
+                    title=f"Inspection assigned to you ({inspection.inspection_type})", body=inspection.findings,
+                    severity="medium", entity_type="inspection", entity_id=inspection.id,
+                    event=f"assigned:{inspection.inspector_id}", exclude_user_id=user.id)
+    if inspection.status == "completed":
+        workflow.on_inspection_failed(db, inspection, user)
     db.commit()
     db.refresh(inspection)
     return inspection
@@ -86,9 +97,12 @@ def update_inspection(db: DbSession, inspection_id: str, payload: InspectionUpda
     """Record findings / mark compliance; completion requires consistency."""
     inspection = service.get(db, inspection_id)
     ensure_mine_in_scope(db, user, inspection.mine_id)
+    workflow.ensure_inspection_type_allowed(user, inspection.inspection_type)
     data = payload.model_dump(exclude_unset=True)
     if "inspector_id" in data:
         _validate_inspector(db, data["inspector_id"])
+    was_completed = inspection.status == "completed"
+    before = {k: getattr(inspection, k) for k in ("status", "compliance_result", "inspector_id")}
 
     new_status = data.get("status", inspection.status)
     if new_status == "completed":
@@ -105,14 +119,26 @@ def update_inspection(db: DbSession, inspection_id: str, payload: InspectionUpda
 
     for field, value in data.items():
         setattr(inspection, field, value)
+    after = {k: getattr(inspection, k) for k in before}
+    if after != before:
+        workflow.audit(db, user, "inspection.update", "inspection", inspection.id, inspection.mine_id,
+                       {"from": before, "to": after})
+    if "inspector_id" in data and after["inspector_id"] != before["inspector_id"]:
+        workflow.notify(db, [inspection.inspector_id], mine_id=inspection.mine_id, category="inspection",
+                        title=f"Inspection assigned to you ({inspection.inspection_type})",
+                        body=inspection.findings, severity="medium", entity_type="inspection",
+                        entity_id=inspection.id, event=f"assigned:{inspection.inspector_id}",
+                        exclude_user_id=user.id)
+    if inspection.status == "completed" and not was_completed:
+        workflow.on_inspection_failed(db, inspection, user)
     db.commit()
     db.refresh(inspection)
     return inspection
 
 
-@router.delete("/{inspection_id}", status_code=status.HTTP_204_NO_CONTENT,
+@router.delete("/{inspection_id}", status_code=status.HTTP_409_CONFLICT,
                 dependencies=[Depends(write_access("inspections"))])
 def delete_inspection(db: DbSession, inspection_id: str, user: CurrentUser):
-    inspection = service.get(db, inspection_id)
-    ensure_mine_in_scope(db, user, inspection.mine_id)
-    service.delete(db, inspection_id)
+    """Inspection results are part of the compliance record; cancel instead of deleting."""
+    raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                        detail="Inspections cannot be deleted; cancel them instead.")

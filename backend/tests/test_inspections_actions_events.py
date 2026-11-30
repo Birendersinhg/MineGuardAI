@@ -66,11 +66,12 @@ def test_action_lifecycle_linked_to_incident(ops_client):
     })
     assert r.status_code == 201
     action_id = r.json()["id"]
+    assert r.json()["lifecycle"] == "assigned" and r.json()["mine_id"] == "m-test-0001"
 
+    # the assignee can NOT mark their own work completed
     r = ops_client.patch(f"/api/corrective-actions/{action_id}", json={"status": "completed"})
-    assert r.status_code == 200 and r.json()["completion_date"] is not None
+    assert r.status_code == 400
 
-    # reopening clears completion date
     r = ops_client.patch(f"/api/corrective-actions/{action_id}", json={"status": "in_progress"})
     assert r.status_code == 200 and r.json()["completion_date"] is None
 
