@@ -79,7 +79,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/governance/workforce" element={<WorkforcePage />} />
             <Route path="/governance/emergency" element={<EmergencyPage />} />
             <Route path="/governance/telemetry" element={<TelemetryPage />} />
-            <Route path="/governance/geofencing" element={<GeofencePage />} />
+            <Route path="/governance/geofencing" element={<RequireAuth roles={['safety_officer']}><GeofencePage /></RequireAuth>} />
             <Route path="/governance/risk" element={<GovernanceRiskPage />} />
             <Route path="/governance/audit" element={<AuditLogPage />} />
             <Route path="/governance/reports" element={<ReportsPage />} />

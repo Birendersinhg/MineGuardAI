@@ -453,3 +453,153 @@ def test_government_role_exists_in_directory_and_constraints(client, db_session,
     from app.api.v1.admin import ROLE_LABELS
     assert ROLE_LABELS["government_officer"] == "Government Officer"
     assert ROLE_LABELS["environmental_officer"] == "Environmental Officer"
+
+
+# ===================================================================== #
+# Trespassing -> Safety Officers ONLY; Geofencing is a Safety Officer tool
+# ===================================================================== #
+def _trespass(db, mine, camera="CAM-T1", event="restricted_zone_entry"):
+    ev, alert = record_yolo_events(
+        db, mine_id=mine, camera_id=camera, zone_id=None, zone_name="Blast Zone", event_type=event,
+        severity="critical", detected_object="person", confidence=0.9, model_version="test-model",
+        image_ref=None, source_media_ref=None, detail="person in restricted zone", raise_alert=True)
+    return ev, alert
+
+
+def _recipients(db, entity_id, **extra):
+    q = select(models.Notification).where(models.Notification.entity_id == entity_id)
+    for k, v in extra.items():
+        q = q.where(getattr(models.Notification, k) == v)
+    return {n.user_id for n in db.execute(q).scalars()}
+
+
+def test_trespass_notifies_safety_officers_only(client, as_role, db_session, world):
+    _, alert = _trespass(db_session, world["A"], camera="CAM-TR1")
+    got = _recipients(db_session, alert.id)
+    assert got == {world["safe1"], world["safe2"]}                # safety officers only
+    assert world["mgrA"] not in got and world["envA"] not in got   # NOT manager / environmental
+    # a vehicle in a restricted area is trespass too
+    _, v = _trespass(db_session, world["A"], camera="CAM-TR2", event="vehicle_in_restricted_area")
+    got_v = _recipients(db_session, v.id)
+    assert world["mgrA"] not in got_v and world["safe1"] in got_v
+
+    # follow-up progress on a trespass alert also stays with the safety officers
+    as_role(world["safe1"])
+    assert client.post(f"/api/alerts/{alert.id}/transition", json={"to": "acknowledged"}).status_code == 200
+    assert world["mgrA"] not in _recipients(db_session, alert.id)
+
+
+def test_trespass_escalation_skips_the_manager(client, db_session, world):
+    _, alert = _trespass(db_session, world["A"], camera="CAM-TR3")
+    alert.created_at = NOW - timedelta(minutes=90)
+    db_session.commit()
+    workflow.escalate(db_session, [world["A"]])
+    esc = _recipients(db_session, alert.id, category="escalation")
+    assert world["mgrA"] not in esc and world["safe1"] in esc
+
+
+def test_non_trespass_ppe_alert_still_reaches_the_manager(client, db_session, world):
+    _, alert = _ai_alert(db_session, world["A"], camera="CAM-TR4")
+    assert world["mgrA"] in _recipients(db_session, alert.id)
+
+
+def test_geofencing_is_safety_officer_only(client, as_role, db_session, world):
+    body = {"mine_id": world["A"], "name": "Perimeter", "boundary_type": "radius",
+            "center_lat": 23.0, "center_lng": 86.0, "radius_m": 500}
+    for who in ("mgrA", "envA", "gov"):
+        as_role(world[who])
+        assert client.get("/api/governance/geofences").status_code == 403
+        assert client.post("/api/governance/geofences", json=body).status_code == 403
+        assert client.post("/api/governance/geofences/verify-location", json={
+            "mine_id": world["A"], "latitude": 1.0, "longitude": 1.0}).status_code == 403
+    as_role("u-admin-0001")
+    assert client.get("/api/governance/geofences").status_code == 403
+
+    as_role(world["safe1"])
+    assert client.post("/api/governance/geofences", json=body).status_code == 201
+    assert client.get("/api/governance/geofences").status_code == 200
+    inside = client.post("/api/governance/geofences/verify-location", json={
+        "mine_id": world["A"], "latitude": 23.0, "longitude": 86.0})
+    assert inside.json()["status"] == "inside"
+    out = client.post("/api/governance/geofences/verify-location", json={
+        "mine_id": world["A"], "latitude": 40.0, "longitude": 10.0})
+    assert out.json()["status"] == "outside"
+    client.post("/api/governance/geofences/verify-location", json={
+        "mine_id": world["A"], "latitude": 41.0, "longitude": 11.0})
+    breach = db_session.execute(select(models.Notification).where(
+        models.Notification.category == "trespass", models.Notification.mine_id == world["A"])).scalars().all()
+    assert {n.user_id for n in breach} == {world["safe2"]}        # not the caller, not the manager
+    assert len(breach) == 1                                        # deduped within the hour
+
+
+# ===================================================================== #
+# Workforce: workers, shifts, attendance, contractors, documents
+# ===================================================================== #
+def test_workforce_end_to_end_and_isolation(client, as_role, db_session, world):
+    as_role(world["safe1"])
+    r = client.post("/api/governance/workers", json={
+        "mine_id": world["A"], "employee_code": "EMP-001", "full_name": "Ravi Kumar", "role": "Driller"})
+    assert r.status_code == 201
+    wid = r.json()["id"]
+    assert client.post("/api/governance/workers", json={
+        "mine_id": world["A"], "employee_code": "EMP-001", "full_name": "Someone Else"}).status_code == 409
+    assert client.post("/api/governance/workers", json={
+        "mine_id": world["B"], "employee_code": "EMP-001", "full_name": "X"}).status_code == 403
+
+    r = client.post("/api/governance/shifts", json={
+        "mine_id": world["A"], "name": "Morning",
+        "starts_at": NOW.isoformat(), "ends_at": (NOW + timedelta(hours=8)).isoformat()})
+    assert r.status_code == 201
+    sid = r.json()["id"]
+    assert client.post("/api/governance/shifts", json={
+        "mine_id": world["A"], "name": "Bad", "starts_at": NOW.isoformat(),
+        "ends_at": (NOW - timedelta(hours=1)).isoformat()}).status_code == 422
+    r = client.post("/api/governance/shifts/attendance", json={
+        "mine_id": world["A"], "worker_id": wid, "shift_id": sid})
+    assert r.status_code == 201 and r.json()["check_in_at"] is not None and r.json()["check_out_at"] is None
+    aid = r.json()["id"]
+    assert client.post("/api/governance/shifts/attendance", json={
+        "mine_id": world["A"], "worker_id": wid}).status_code == 409           # already checked in
+    r = client.post(f"/api/governance/shifts/attendance/{aid}/check-out")
+    assert r.status_code == 200 and r.json()["check_out_at"] is not None
+    assert client.post(f"/api/governance/shifts/attendance/{aid}/check-out").status_code == 409
+    assert client.post("/api/governance/shifts/attendance", json={
+        "mine_id": world["A"], "worker_id": wid}).status_code == 201           # can check in again
+
+    r = client.post("/api/governance/contractors", json={"name": "Rock Drilling Co"})
+    assert r.status_code == 201
+    cid = r.json()["id"]
+    assert client.post("/api/governance/contractors", json={"name": "Rock Drilling Co"}).status_code == 409
+    assert client.post("/api/governance/contractors/documents", json={
+        "doc_type": "safety_certificate", "title": "No owner", "document_ref": "ref"}).status_code == 422
+    r = client.post("/api/governance/contractors/documents", json={
+        "contractor_id": cid, "worker_id": wid, "doc_type": "safety_certificate",
+        "title": "Blasting licence", "document_ref": "LIC-1",
+        "issued_on": NOW.isoformat(), "expires_on": (NOW + timedelta(days=200)).isoformat()})
+    assert r.status_code == 201 and r.json()["verification_status"] == "pending_verification"
+    assert r.json()["mine_id"] == world["A"]                                   # inherited from the worker
+    did = r.json()["id"]
+    assert client.post(f"/api/governance/contractors/documents/{did}/verify",
+                       json={"verification_status": "rejected"}).status_code == 200
+    assert client.post(f"/api/governance/contractors/documents/{did}/verify",
+                       json={"verification_status": "bogus"}).status_code == 422
+
+    assert client.patch(f"/api/governance/workers/{wid}", json={"role": "Blaster"}).json()["role"] == "Blaster"
+    assert client.patch(f"/api/governance/workers/{wid}", json={"is_active": False}).json()["is_active"] is False
+    assert wid not in {w["id"] for w in client.get("/api/governance/workers").json()}
+    assert client.post("/api/governance/shifts/attendance", json={
+        "mine_id": world["A"], "worker_id": wid}).status_code == 422           # deactivated
+
+    as_role(world["safeB"])
+    assert wid not in {w["id"] for w in client.get("/api/governance/workers").json()}
+    assert did not in {d["id"] for d in client.get("/api/governance/contractors/documents").json()}
+    assert client.get("/api/governance/workers", params={"mine_id": world["A"]}).status_code == 403
+    as_role(world["gov"])
+    assert client.post("/api/governance/workers", json={
+        "mine_id": world["A"], "employee_code": "G-1", "full_name": "No"}).status_code == 403
+    as_role(world["mgrA"])
+    assert client.post("/api/governance/workers", json={
+        "mine_id": world["A"], "employee_code": "EMP-002", "full_name": "Manager Added"}).status_code == 201
+    kinds = [e.action for e in db_session.execute(select(models.AuditEvent).where(
+        models.AuditEvent.entity_id == wid)).scalars()]
+    assert "worker.create" in kinds and "worker.update" in kinds

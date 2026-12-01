@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database.models import (
-    Alert, CorrectiveAction, Incident, Inspection, Mine, Notification, User,
+    Alert, CameraEvent, CorrectiveAction, Incident, Inspection, Mine, Notification, User,
 )
 from app.services.governance import audit_chain
 
@@ -47,6 +47,19 @@ INCIDENT_CATEGORY_DEPT = {"gas": "environmental"}  # everything else -> safety
 INSPECTION_TYPE_DEPT = {"environmental": "environmental", "compliance": "environmental"}
 
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+# Trespassing (restricted-zone / geofence breaches) is a SAFETY-OFFICER matter:
+# only the mine's safety officers are notified, never the manager or the
+# environmental officer. (If a mine has no safety officer the manager is the
+# fallback so the alert cannot go unseen.)
+TRESPASS_EVENTS = frozenset({"restricted_zone_entry", "vehicle_in_restricted_area", "geofence_breach"})
+
+
+def alert_is_trespass(db: Session, alert: Alert) -> bool:
+    if not alert.source_event_id:
+        return False
+    ev = db.get(CameraEvent, alert.source_event_id)
+    return ev is not None and ev.event_type in TRESPASS_EVENTS
 
 
 def alert_department(alert: Alert) -> str:
@@ -168,11 +181,17 @@ def route_alert(db: Session, alert: Alert, actor: User | None = None) -> None:
           {"department": alert.department, "severity": alert.severity, "source": alert.source,
            "assigned_to_id": alert.assigned_to_id})
     recipients = [o.id for o in officers]
-    if SEVERITY_RANK.get(alert.severity, 1) >= SEVERITY_RANK["high"]:
-        recipients.append(manager)
-    elif alert.severity == "medium" and not officers:
-        recipients.append(manager)
-    recipients.append(alert.assigned_to_id)
+    if alert_is_trespass(db, alert):
+        safety = department_officers(db, alert.mine_id, "safety")
+        recipients = [o.id for o in safety] or [manager]       # safety officers ONLY
+        if alert.assigned_to_id and alert.assigned_to_id not in recipients:
+            recipients.append(alert.assigned_to_id)
+    else:
+        if SEVERITY_RANK.get(alert.severity, 1) >= SEVERITY_RANK["high"]:
+            recipients.append(manager)
+        elif alert.severity == "medium" and not officers:
+            recipients.append(manager)
+        recipients.append(alert.assigned_to_id)
     notify(
         db, recipients, mine_id=alert.mine_id, category="alert",
         title=f"{alert.severity.upper()} alert: {alert.title}",
@@ -257,7 +276,9 @@ def transition_alert(db: Session, alert: Alert, user: User, target: str, note: s
     audit(db, user, f"alert.{target}", "alert", alert.id, alert.mine_id,
           {"from": current, "to": target, "note": note})
     watchers = [o.id for o in department_officers(db, alert.mine_id, alert_department(alert))]
-    watchers += [mine_manager_id(db, alert.mine_id), alert.assigned_to_id]
+    if not alert_is_trespass(db, alert):          # trespass stays with the safety officers
+        watchers += [mine_manager_id(db, alert.mine_id)]
+    watchers += [alert.assigned_to_id]
     notify(db, watchers, mine_id=alert.mine_id, category="alert",
            title=f"Alert {target.replace('_', ' ')}: {alert.title}", body=note,
            severity=alert.severity, entity_type="alert", entity_id=alert.id,
@@ -375,7 +396,7 @@ def escalate(db: Session, mine_ids: list[str] | None = None) -> dict[str, int]:
         if _tz(a.created_at) > t - timedelta(minutes=limit):
             continue
         a.escalation_level, a.escalated_at = 1, t
-        manager = mine_manager_id(db, a.mine_id)
+        manager = None if alert_is_trespass(db, a) else mine_manager_id(db, a.mine_id)
         officers = [o.id for o in department_officers(db, a.mine_id, alert_department(a))]
         audit(db, None, "alert.escalated", "alert", a.id, a.mine_id,
               {"unacknowledged_minutes": limit, "severity": a.severity})

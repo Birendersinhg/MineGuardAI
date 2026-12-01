@@ -276,6 +276,24 @@ export interface GovernanceWorker {
   is_active: boolean
 }
 
+export interface GovernanceShift {
+  id: string
+  mine_id: string
+  name: string
+  starts_at: string
+  ends_at: string
+}
+
+export interface GovernanceAttendance {
+  id: string
+  shift_id: string | null
+  worker_id: string
+  mine_id: string
+  check_in_at: string | null
+  check_out_at: string | null
+  verification: string
+}
+
 export interface Contractor {
   id: string
   name: string
@@ -414,6 +432,16 @@ export const governanceApi = {
   // Workers / shifts
   workers: (mineId?: string) => api.get<GovernanceWorker[]>('/api/governance/workers', { mine_id: mineId }),
   createWorker: (body: Record<string, unknown>) => api.post<GovernanceWorker>('/api/governance/workers', body),
+  updateWorker: (id: string, body: Record<string, unknown>) =>
+    api.patch<GovernanceWorker>(`/api/governance/workers/${id}`, body),
+  shifts: (mineId?: string) => api.get<GovernanceShift[]>('/api/governance/shifts', { mine_id: mineId }),
+  createShift: (body: Record<string, unknown>) => api.post<GovernanceShift>('/api/governance/shifts', body),
+  attendance: (mineId?: string) =>
+    api.get<GovernanceAttendance[]>('/api/governance/shifts/attendance', { mine_id: mineId }),
+  checkIn: (body: Record<string, unknown>) =>
+    api.post<GovernanceAttendance>('/api/governance/shifts/attendance', body),
+  checkOut: (id: string) =>
+    api.post<GovernanceAttendance>(`/api/governance/shifts/attendance/${id}/check-out`),
 
   // Contractors + documents
   contractors: () => api.get<Contractor[]>('/api/governance/contractors'),

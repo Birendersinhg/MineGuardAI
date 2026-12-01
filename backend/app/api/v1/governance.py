@@ -749,13 +749,16 @@ def compliance_summary(db: DbSession, user: CurrentUser, mine_id: str | None = N
 
 geofence_router = APIRouter(
     prefix="/governance/geofences", tags=["Governance: Geofencing"],
-    dependencies=[Depends(get_current_user)],
+    # Geofencing is a Safety Officer tool: every route (read, create, verify) is
+    # restricted to that role, not just the writes.
+    dependencies=[Depends(get_current_user), Depends(roles.write_access("geofences"))],
 )
 
 
 @geofence_router.get("", response_model=list[GeofenceOut])
 def list_geofences(db: DbSession, user: CurrentUser, mine_id: str | None = None):
-    stmt = select(Geofence)
+    from app.core.mine_scope import scope_column, visible_mine_ids
+    stmt = select(Geofence).where(scope_column(Geofence.mine_id, visible_mine_ids(db, user)))
     if mine_id:
         _ensure_mine_scope(user, mine_id, db)
         stmt = stmt.where(Geofence.mine_id == mine_id)
@@ -793,6 +796,21 @@ def verify_location(payload: LocationVerifyIn, db: DbSession, user: CurrentUser)
     _get_mine_or_404(db, payload.mine_id)
     _ensure_mine_scope(user, payload.mine_id, db)
     result = geofence_svc.verify_location(db, payload.mine_id, payload.latitude, payload.longitude)
+    if result.get("status") == "outside":
+        # Geofence breach: notify the mine's SAFETY OFFICERS only (deduped per hour).
+        from app.services import workflow as _wf
+        hour = datetime.now(timezone.utc).strftime("%Y%m%d%H")
+        _wf.notify(
+            db, [o.id for o in _wf.department_officers(db, payload.mine_id, "safety")],
+            mine_id=payload.mine_id, category="trespass",
+            title="Geofence breach: location outside the mine boundary",
+            body=f"A device reported a position outside the geofence ({payload.latitude}, {payload.longitude}).",
+            severity="high", entity_type="mine", entity_id=payload.mine_id,
+            event=f"geofence_outside:{hour}", exclude_user_id=user.id,
+        )
+        _wf.audit(db, user, "geofence.breach", "mine", payload.mine_id, payload.mine_id,
+                  {"lat": payload.latitude, "lng": payload.longitude})
+        db.commit()
     return LocationVerifyOut(**result)
 
 
@@ -808,7 +826,9 @@ workers_router = APIRouter(
 
 @workers_router.get("", response_model=list[WorkerOut])
 def list_workers(db: DbSession, user: CurrentUser, mine_id: str | None = None):
-    stmt = select(Worker).where(Worker.is_active.is_(True))
+    from app.core.mine_scope import scope_column, visible_mine_ids
+    stmt = select(Worker).where(Worker.is_active.is_(True),
+                                scope_column(Worker.mine_id, visible_mine_ids(db, user)))
     if mine_id:
         _ensure_mine_scope(user, mine_id, db)
         stmt = stmt.where(Worker.mine_id == mine_id)
@@ -820,8 +840,42 @@ def list_workers(db: DbSession, user: CurrentUser, mine_id: str | None = None):
 def create_worker(payload: WorkerCreate, db: DbSession, user: CurrentUser):
     _get_mine_or_404(db, payload.mine_id)
     _ensure_mine_scope(user, payload.mine_id, db)
-    row = Worker(**payload.model_dump())
+    code = payload.employee_code.strip()
+    if db.scalar(select(Worker.id).where(Worker.mine_id == payload.mine_id,
+                                         Worker.employee_code == code)):
+        raise HTTPException(status_code=409, detail=f"Employee code '{code}' already exists at this mine.")
+    if payload.contractor_id and db.get(Contractor, payload.contractor_id) is None:
+        raise HTTPException(status_code=422, detail="Unknown contractor.")
+    row = Worker(**{**payload.model_dump(), "employee_code": code})
     db.add(row)
+    db.flush()
+    audit_chain.append_event(
+        db, actor_id=user.id, actor_role=user.role, action="worker.create", entity_type="worker",
+        entity_id=row.id, mine_id=row.mine_id, payload={"employee_code": code}, commit=False)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@workers_router.patch("/{worker_id}", response_model=WorkerOut,
+                      dependencies=[Depends(roles.write_access("workers"))])
+def update_worker(worker_id: str, payload: dict, db: DbSession, user: CurrentUser):
+    """Edit a worker's name/role/phone or deactivate them (records are never deleted)."""
+    row = db.get(Worker, worker_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Worker not found.")
+    _ensure_mine_scope(user, row.mine_id, db)
+    changed = {}
+    for field in ("full_name", "role", "phone", "is_active"):
+        if field in payload and payload[field] != getattr(row, field):
+            if field == "full_name" and not str(payload[field] or "").strip():
+                raise HTTPException(status_code=422, detail="full_name cannot be empty.")
+            changed[field] = payload[field]
+            setattr(row, field, payload[field])
+    if changed:
+        audit_chain.append_event(
+            db, actor_id=user.id, actor_role=user.role, action="worker.update", entity_type="worker",
+            entity_id=row.id, mine_id=row.mine_id, payload=changed, commit=False)
     db.commit()
     db.refresh(row)
     return row
@@ -835,7 +889,8 @@ shifts_router = APIRouter(
 
 @shifts_router.get("", response_model=list[ShiftOut])
 def list_shifts(db: DbSession, user: CurrentUser, mine_id: str | None = None):
-    stmt = select(Shift)
+    from app.core.mine_scope import scope_column, visible_mine_ids
+    stmt = select(Shift).where(scope_column(Shift.mine_id, visible_mine_ids(db, user)))
     if mine_id:
         _ensure_mine_scope(user, mine_id, db)
         stmt = stmt.where(Shift.mine_id == mine_id)
@@ -861,10 +916,50 @@ def create_shift(payload: ShiftCreate, db: DbSession, user: CurrentUser):
 def record_attendance(payload: AttendanceCreate, db: DbSession, user: CurrentUser):
     _get_mine_or_404(db, payload.mine_id)
     _ensure_mine_scope(user, payload.mine_id, db)
-    if db.get(Worker, payload.worker_id) is None:
+    worker = db.get(Worker, payload.worker_id)
+    if worker is None:
         raise HTTPException(status_code=404, detail="Worker not found.")
-    row = Attendance(**payload.model_dump())
+    if worker.mine_id != payload.mine_id:
+        raise HTTPException(status_code=422, detail="Worker does not belong to this mine.")
+    if not worker.is_active:
+        raise HTTPException(status_code=422, detail="Worker is deactivated.")
+    if payload.shift_id:
+        shift = db.get(Shift, payload.shift_id)
+        if shift is None or shift.mine_id != payload.mine_id:
+            raise HTTPException(status_code=422, detail="Unknown shift for this mine.")
+    open_row = db.scalar(select(Attendance.id).where(
+        Attendance.worker_id == payload.worker_id, Attendance.check_out_at.is_(None),
+        Attendance.check_in_at.is_not(None)))
+    if open_row:
+        raise HTTPException(status_code=409, detail="Worker is already checked in; check them out first.")
+    data = payload.model_dump()
+    if data.get("verification") not in ("manual", "qr", "geofence", "biometric"):
+        raise HTTPException(status_code=422, detail="Invalid verification method.")
+    data["check_in_at"] = data.get("check_in_at") or datetime.now(timezone.utc)
+    row = Attendance(**data)
     db.add(row)
+    db.flush()
+    audit_chain.append_event(
+        db, actor_id=user.id, actor_role=user.role, action="attendance.check_in", entity_type="attendance",
+        entity_id=row.id, mine_id=row.mine_id, payload={"worker_id": row.worker_id}, commit=False)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@shifts_router.post("/attendance/{attendance_id}/check-out", response_model=AttendanceOut,
+                    dependencies=[Depends(roles.write_access("workers"))])
+def check_out(attendance_id: str, db: DbSession, user: CurrentUser):
+    row = db.get(Attendance, attendance_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Attendance record not found.")
+    _ensure_mine_scope(user, row.mine_id, db)
+    if row.check_out_at is not None:
+        raise HTTPException(status_code=409, detail="Already checked out.")
+    row.check_out_at = datetime.now(timezone.utc)
+    audit_chain.append_event(
+        db, actor_id=user.id, actor_role=user.role, action="attendance.check_out", entity_type="attendance",
+        entity_id=row.id, mine_id=row.mine_id, payload={"worker_id": row.worker_id}, commit=False)
     db.commit()
     db.refresh(row)
     return row
@@ -872,7 +967,8 @@ def record_attendance(payload: AttendanceCreate, db: DbSession, user: CurrentUse
 
 @shifts_router.get("/attendance", response_model=list[AttendanceOut])
 def list_attendance(db: DbSession, user: CurrentUser, mine_id: str | None = None):
-    stmt = select(Attendance)
+    from app.core.mine_scope import scope_column, visible_mine_ids
+    stmt = select(Attendance).where(scope_column(Attendance.mine_id, visible_mine_ids(db, user)))
     if mine_id:
         _ensure_mine_scope(user, mine_id, db)
         stmt = stmt.where(Attendance.mine_id == mine_id)
@@ -897,8 +993,15 @@ def list_contractors(db: DbSession, user: CurrentUser):
 @contractors_router.post("", response_model=ContractorOut, status_code=201,
                          dependencies=[Depends(roles.write_access("contractors"))])
 def create_contractor(payload: ContractorCreate, db: DbSession, user: CurrentUser):
-    row = Contractor(**payload.model_dump())
+    name = payload.name.strip()
+    if db.scalar(select(Contractor.id).where(Contractor.name == name, Contractor.is_active.is_(True))):
+        raise HTTPException(status_code=409, detail=f"Contractor '{name}' already exists.")
+    row = Contractor(**{**payload.model_dump(), "name": name})
     db.add(row)
+    db.flush()
+    audit_chain.append_event(
+        db, actor_id=user.id, actor_role=user.role, action="contractor.create", entity_type="contractor",
+        entity_id=row.id, mine_id=None, payload={"name": name}, commit=False)
     db.commit()
     db.refresh(row)
     return row
@@ -907,6 +1010,21 @@ def create_contractor(payload: ContractorCreate, db: DbSession, user: CurrentUse
 @contractors_router.post("/documents", response_model=ContractorDocumentOut, status_code=201,
                          dependencies=[Depends(roles.write_access("contractors"))])
 def create_document(payload: ContractorDocumentCreate, db: DbSession, user: CurrentUser):
+    if payload.mine_id:
+        _get_mine_or_404(db, payload.mine_id)
+        _ensure_mine_scope(user, payload.mine_id, db)
+    if not payload.contractor_id and not payload.worker_id:
+        raise HTTPException(status_code=422, detail="A document must belong to a contractor or a worker.")
+    if payload.contractor_id and db.get(Contractor, payload.contractor_id) is None:
+        raise HTTPException(status_code=422, detail="Unknown contractor.")
+    if payload.worker_id:
+        w = db.get(Worker, payload.worker_id)
+        if w is None:
+            raise HTTPException(status_code=422, detail="Unknown worker.")
+        _ensure_mine_scope(user, w.mine_id, db)
+        payload = payload.model_copy(update={"mine_id": payload.mine_id or w.mine_id})
+    if payload.issued_on and payload.expires_on and payload.expires_on <= payload.issued_on:
+        raise HTTPException(status_code=422, detail="Expiry date must be after the issue date.")
     row = ContractorDocument(**payload.model_dump(), verification_status="pending_verification")
     db.add(row)
     db.commit()
@@ -921,7 +1039,11 @@ def create_document(payload: ContractorDocumentCreate, db: DbSession, user: Curr
 
 @contractors_router.get("/documents", response_model=list[ContractorDocumentOut])
 def list_documents(db: DbSession, user: CurrentUser, status: str | None = None):
+    from app.core.mine_scope import scope_column, visible_mine_ids
+    ids = visible_mine_ids(db, user)
     stmt = select(ContractorDocument)
+    if ids is not None:        # non-admins: only documents of their mines
+        stmt = stmt.where(scope_column(ContractorDocument.mine_id, ids))
     if status:
         stmt = stmt.where(ContractorDocument.verification_status == status)
     return db.execute(stmt.order_by(ContractorDocument.created_at.desc()).limit(200)).scalars().all()
@@ -935,8 +1057,10 @@ def verify_document(doc_id: str, payload: dict, db: DbSession, user: CurrentUser
     if row is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     new_status = payload.get("verification_status")
-    if new_status not in ("valid", "expiring", "expired", "pending_verification"):
+    if new_status not in ("valid", "expiring", "expired", "pending_verification", "rejected"):
         raise HTTPException(status_code=422, detail="Invalid verification_status.")
+    if row.mine_id:
+        _ensure_mine_scope(user, row.mine_id, db)
     row.verification_status = new_status
     row.verified_by_id = user.id
     db.commit()

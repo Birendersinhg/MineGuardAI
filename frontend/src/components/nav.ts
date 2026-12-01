@@ -78,7 +78,7 @@ const OPERATIONAL_NAV: NavGroup[] = [
       { to: '/zones', label: 'Restricted Zones', icon: 'zones',
         roles: ['mine_manager', 'safety_officer'] },
       { to: '/governance/geofencing', label: 'Geofencing', icon: 'geofence',
-        roles: ['mine_manager', 'safety_officer'] },
+        roles: ['safety_officer'] },
       { to: '/mines', label: 'Mines', icon: 'mines', roles: ['mine_manager'] },
     ],
   },

@@ -40,7 +40,7 @@ WRITE_ROLES: dict[str, set[str]] = {
     # --- Governance platform areas (additive; existing areas untouched) ---
     "inspection_templates": {"safety_officer", "mine_manager", "environmental_officer"},
     "compliance_requirements": {"environmental_officer", "mine_manager"},
-    "geofences": {"safety_officer", "mine_manager"},
+    "geofences": {"safety_officer"},
     "workers": {"safety_officer", "mine_manager"},
     "contractors": {"safety_officer", "mine_manager"},
     "emergencies": {"safety_officer", "mine_manager", "environmental_officer"},

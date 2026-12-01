@@ -35,6 +35,7 @@ _LINKS = {
     "corrective_action": "/corrective-actions?focus={id}",
     "inspection": "/inspections?focus={id}",
     "emergency_event": "/governance/emergency",
+    "mine": "/governance/geofencing",
 }
 
 

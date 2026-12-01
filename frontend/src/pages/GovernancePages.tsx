@@ -9,17 +9,18 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { collabApi, governanceApi } from '../api/endpoints'
 import type {
-  AiCapability, AuditEvent, ComplianceSummary, ContractorDocument, Emergency,
+  AiCapability, AuditEvent, ComplianceSummary, Contractor, ContractorDocument, Emergency, GovernanceWorker,
   GovernanceTemplate, Geofence, RiskScore, SensorDevice,
   TelemetryReading,
 } from '../api/endpoints'
 import { useApiResource } from '../hooks/useApiResource'
 import { ApiError } from '../api/client'
 import {
-  Badge, CertStatus, EmptyState, ErrorState, PageHeader, RiskLevelBadge,
+  Badge, CertStatus, EmptyState, ErrorState, Modal, PageHeader, RiskLevelBadge,
   SeverityBadge, Skeleton, StatCard, StatusBadge, Tooltip,
 } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
+import { useMineSelection } from '../context/MineSelectionContext'
 import { minesApi } from '../api/endpoints'
 import type { InboxNotification, Mine } from '../api/types'
 import MineMap from '../components/MineMap'
@@ -108,64 +109,346 @@ export function GovernanceCompliancePage() {
 // ---------------------------------------------------------------------------
 
 export function WorkforcePage() {
-  const { data: workers, loading, error, refetch } = useApiResource(() => governanceApi.workers(), [])
-  const { data: docs } = useApiResource(() => governanceApi.documents(), [])
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const { user } = useAuth()
+  const { mineId, mines } = useMineSelection()
+  const canEdit = !!user && ['mine_manager', 'safety_officer'].includes(user.role)
+  const [tab, setTab] = useState<'workers' | 'attendance' | 'contractors'>('workers')
+  const [notice, setNotice] = useState<string | null>(null)
+  const [dialog, setDialog] = useState<null | 'worker' | 'shift' | 'contractor' | 'document'>(null)
 
-  if (loading) return <div className="page"><PageHeader title="Workforce" /><Skeleton lines={4} /></div>
-  if (error) return <div className="page"><ErrorState message={error} onRetry={refetch} /></div>
+  const workers = useApiResource(() => governanceApi.workers(mineId ?? undefined), [mineId])
+  const shifts = useApiResource(() => governanceApi.shifts(mineId ?? undefined), [mineId])
+  const attendance = useApiResource(() => governanceApi.attendance(mineId ?? undefined), [mineId])
+  const contractors = useApiResource(() => governanceApi.contractors(), [])
+  const docs = useApiResource(() => governanceApi.documents(), [])
 
-  async function verifyDoc(id: string, status: string) {
-    setBusyId(id)
-    try { await governanceApi.verifyDocument(id, status) } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Verification failed')
-    } finally { setBusyId(null) }
-  }
+  const refreshAll = () => { workers.refetch(); shifts.refetch(); attendance.refetch(); contractors.refetch(); docs.refetch() }
+  const fail = (err: unknown, fallback: string) => alert(err instanceof ApiError ? err.message : fallback)
+
+  if (workers.loading && !workers.data) return <div className="page"><PageHeader title="Workforce" /><Skeleton lines={4} /></div>
+  if (workers.error) return <div className="page"><ErrorState message={workers.error} onRetry={workers.refetch} /></div>
+
+  const workerList = workers.data ?? []
+  const byId = new Map(workerList.map((w) => [w.id, w]))
+  const mineName = (id: string) => mines.find((m: Mine) => m.id === id)?.name ?? id.slice(0, 8)
+  const onSite = (attendance.data ?? []).filter((a) => a.check_in_at && !a.check_out_at)
+  const onSiteIds = new Set(onSite.map((a) => a.worker_id))
+  const docList = (docs.data ?? []) as ContractorDocument[]
 
   return (
     <div className="page">
-      <PageHeader title="Workforce" subtitle="Mine workers, contractors and certificate verification" />
-      <div className="card">
-        <h3>Workers ({(workers ?? []).length})</h3>
-        {(workers ?? []).length === 0
-          ? <EmptyState title="No workers" message="No workers registered yet. Workers can be registered once mines are configured." />
-          : (
-            <table className="table">
-              <thead><tr><th>Code</th><th>Name</th><th>Role</th></tr></thead>
-              <tbody>
-                {(workers ?? []).map((w) => (
-                  <tr key={w.id}><td><code>{w.employee_code}</code></td><td className="table-link">{w.full_name}</td><td>{w.role ?? '—'}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+      <PageHeader
+        title="Workforce"
+        subtitle="Workers, shifts and attendance, contractors and certificate verification"
+        actions={
+          <>
+            <Badge text={`${onSite.length} ON SITE`} tone={onSite.length ? 'ok' : 'muted'} dot />
+            {canEdit && tab === 'workers' && <button className="btn btn-primary" onClick={() => setDialog('worker')}>+ Add worker</button>}
+            {canEdit && tab === 'attendance' && <button className="btn btn-primary" onClick={() => setDialog('shift')}>+ New shift</button>}
+            {canEdit && tab === 'contractors' && (
+              <>
+                <button className="btn" onClick={() => setDialog('contractor')}>+ Contractor</button>
+                <button className="btn btn-primary" onClick={() => setDialog('document')}>+ Certificate</button>
+              </>
+            )}
+          </>
+        }
+      />
+      {notice && <div className="card" role="status" style={{ padding: '.6rem 1rem' }}>{notice}</div>}
+      <div className="filter-bar" role="tablist" aria-label="Workforce sections">
+        {([['workers', `Workers (${workerList.length})`], ['attendance', 'Shifts & attendance'], ['contractors', 'Contractors & certificates']] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`btn btn-sm${tab === k ? ' btn-primary' : ''}`} onClick={() => setTab(k)}>{label}</button>
+        ))}
       </div>
-      <div className="card">
-        <h3>Certificates &amp; documents ({(docs as ContractorDocument[] | undefined ?? []).length})</h3>
-        <p className="card-sub">Verification status is what an authorized human recorded — the system does not claim cryptographic authenticity of scans.</p>
-        {(docs as ContractorDocument[] | undefined ?? []).length === 0
-          ? <EmptyState title="No documents" message="No certificates or documents uploaded yet. Upload via the contractor module API." />
-          : (
-            <table className="table">
-              <thead><tr><th>Title</th><th>Type</th><th>Expires</th><th>Certificate status</th><th>Recorded status</th><th>Verify</th></tr></thead>
-              <tbody>
-                {(docs as ContractorDocument[]).map((d) => (
-                  <tr key={d.id}>
-                    <td className="table-link">{d.title}</td>
-                    <td>{d.doc_type}</td>
-                    <td><small>{d.expires_on?.slice(0, 10) ?? '—'}</small></td>
-                    <td><CertStatus expiresOn={d.expires_on} verificationStatus={d.verification_status} /></td>
-                    <td><Badge text={d.verification_status} tone={statusTone(d.verification_status)} /></td>
-                    <td>
-                      <button className="btn btn-sm" disabled={busyId === d.id} onClick={() => verifyDoc(d.id, 'valid')}>Mark valid</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-      </div>
+
+      {tab === 'workers' && (
+        <div className="card">
+          {workerList.length === 0
+            ? <EmptyState title="No workers" message={canEdit ? 'Add the first worker with "+ Add worker".' : 'No workers registered for your mines yet.'} />
+            : (
+              <table className="table">
+                <thead><tr><th>Code</th><th>Name</th><th>Role</th><th>Mine</th><th>Phone</th><th>On site</th>{canEdit && <th />}</tr></thead>
+                <tbody>
+                  {workerList.map((w) => (
+                    <tr key={w.id}>
+                      <td><code>{w.employee_code}</code></td>
+                      <td className="table-link">{w.full_name}</td>
+                      <td>{w.role ?? '—'}</td>
+                      <td><small>{mineName(w.mine_id)}</small></td>
+                      <td><small>{w.phone ?? '—'}</small></td>
+                      <td>{onSiteIds.has(w.id) ? <Badge text="ON SITE" tone="ok" dot /> : <Badge text="off site" tone="muted" />}</td>
+                      {canEdit && (
+                        <td className="table-actions">
+                          {onSiteIds.has(w.id)
+                            ? <button className="btn btn-sm" onClick={async () => {
+                                const rec = onSite.find((a) => a.worker_id === w.id)
+                                if (rec) try { await governanceApi.checkOut(rec.id); attendance.refetch() } catch (e) { fail(e, 'Check-out failed') }
+                              }}>Check out</button>
+                            : <button className="btn btn-sm" onClick={async () => {
+                                try { await governanceApi.checkIn({ worker_id: w.id, mine_id: w.mine_id, verification: 'manual' }); attendance.refetch() } catch (e) { fail(e, 'Check-in failed') }
+                              }}>Check in</button>}
+                          <button className="btn btn-sm" onClick={async () => {
+                            if (!window.confirm(`Deactivate ${w.full_name}? Their records are kept.`)) return
+                            try { await governanceApi.updateWorker(w.id, { is_active: false }); refreshAll() } catch (e) { fail(e, 'Update failed') }
+                          }}>Deactivate</button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+        </div>
+      )}
+
+      {tab === 'attendance' && (
+        <>
+          <div className="card">
+            <h3>On site now ({onSite.length})</h3>
+            {onSite.length === 0 ? <EmptyState title="Nobody checked in" message="Use Check in on the Workers tab." /> : (
+              <table className="table">
+                <thead><tr><th>Worker</th><th>Checked in</th><th>Method</th>{canEdit && <th />}</tr></thead>
+                <tbody>
+                  {onSite.map((a) => (
+                    <tr key={a.id}>
+                      <td>{byId.get(a.worker_id)?.full_name ?? a.worker_id.slice(0, 8)}</td>
+                      <td><small>{a.check_in_at ? new Date(a.check_in_at).toLocaleString() : '—'}</small></td>
+                      <td><small>{a.verification}</small></td>
+                      {canEdit && <td className="table-actions"><button className="btn btn-sm" onClick={async () => {
+                        try { await governanceApi.checkOut(a.id); attendance.refetch() } catch (e) { fail(e, 'Check-out failed') }
+                      }}>Check out</button></td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <div className="card">
+            <h3>Shifts ({(shifts.data ?? []).length})</h3>
+            {(shifts.data ?? []).length === 0 ? <EmptyState title="No shifts" message={canEdit ? 'Create one with "+ New shift".' : 'No shifts scheduled.'} /> : (
+              <table className="table">
+                <thead><tr><th>Shift</th><th>Mine</th><th>Starts</th><th>Ends</th></tr></thead>
+                <tbody>
+                  {(shifts.data ?? []).map((sh) => (
+                    <tr key={sh.id}><td>{sh.name}</td><td><small>{mineName(sh.mine_id)}</small></td>
+                      <td><small>{new Date(sh.starts_at).toLocaleString()}</small></td>
+                      <td><small>{new Date(sh.ends_at).toLocaleString()}</small></td></tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <div className="card">
+            <h3>Attendance history</h3>
+            {(attendance.data ?? []).length === 0 ? <EmptyState title="No attendance yet" message="Check-ins appear here." /> : (
+              <table className="table">
+                <thead><tr><th>Worker</th><th>In</th><th>Out</th></tr></thead>
+                <tbody>
+                  {(attendance.data ?? []).slice(0, 50).map((a) => (
+                    <tr key={a.id}>
+                      <td>{byId.get(a.worker_id)?.full_name ?? a.worker_id.slice(0, 8)}</td>
+                      <td><small>{a.check_in_at ? new Date(a.check_in_at).toLocaleString() : '—'}</small></td>
+                      <td><small>{a.check_out_at ? new Date(a.check_out_at).toLocaleString() : 'still on site'}</small></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === 'contractors' && (
+        <>
+          <div className="card">
+            <h3>Contractors ({(contractors.data ?? []).length})</h3>
+            {(contractors.data ?? []).length === 0 ? <EmptyState title="No contractors" message={canEdit ? 'Add one with "+ Contractor".' : 'No contractors registered.'} /> : (
+              <table className="table">
+                <thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>Email</th></tr></thead>
+                <tbody>
+                  {(contractors.data ?? []).map((c) => (
+                    <tr key={c.id}><td className="table-link">{c.name}</td><td>{c.contact_person ?? '—'}</td><td>{c.phone ?? '—'}</td><td>{c.email ?? '—'}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <div className="card">
+            <h3>Certificates &amp; documents ({docList.length})</h3>
+            <p className="card-sub">Verification status is what an authorised person recorded — the system does not claim cryptographic authenticity of scans.</p>
+            {docList.length === 0 ? <EmptyState title="No documents" message={canEdit ? 'Add one with "+ Certificate".' : 'No documents on file.'} /> : (
+              <table className="table">
+                <thead><tr><th>Title</th><th>Type</th><th>Holder</th><th>Expires</th><th>Certificate status</th><th>Recorded status</th>{canEdit && <th>Verify</th>}</tr></thead>
+                <tbody>
+                  {docList.map((d) => (
+                    <tr key={d.id}>
+                      <td className="table-link">{d.title}</td>
+                      <td>{d.doc_type.replace(/_/g, ' ')}</td>
+                      <td><small>{d.worker_id ? byId.get(d.worker_id)?.full_name ?? 'worker' : (contractors.data ?? []).find((c) => c.id === d.contractor_id)?.name ?? '—'}</small></td>
+                      <td><small>{d.expires_on?.slice(0, 10) ?? '—'}</small></td>
+                      <td><CertStatus expiresOn={d.expires_on} verificationStatus={d.verification_status} /></td>
+                      <td><Badge text={d.verification_status.replace(/_/g, ' ')} tone={statusTone(d.verification_status)} /></td>
+                      {canEdit && (
+                        <td className="table-actions">
+                          <button className="btn btn-sm" onClick={async () => { try { await governanceApi.verifyDocument(d.id, 'valid'); docs.refetch() } catch (e) { fail(e, 'Verification failed') } }}>Valid</button>
+                          <button className="btn btn-sm" onClick={async () => { try { await governanceApi.verifyDocument(d.id, 'rejected'); docs.refetch() } catch (e) { fail(e, 'Verification failed') } }}>Reject</button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+
+      {dialog === 'worker' && <WorkerDialog mines={mines} defaultMine={mineId} contractors={contractors.data ?? []}
+        onClose={() => setDialog(null)} onDone={() => { setDialog(null); setNotice('Worker added.'); refreshAll() }} />}
+      {dialog === 'shift' && <ShiftDialog mines={mines} defaultMine={mineId}
+        onClose={() => setDialog(null)} onDone={() => { setDialog(null); setNotice('Shift created.'); refreshAll() }} />}
+      {dialog === 'contractor' && <ContractorDialog
+        onClose={() => setDialog(null)} onDone={() => { setDialog(null); setNotice('Contractor added.'); refreshAll() }} />}
+      {dialog === 'document' && <DocumentDialog workers={workerList} contractors={contractors.data ?? []}
+        onClose={() => setDialog(null)} onDone={() => { setDialog(null); setNotice('Certificate recorded — awaiting verification.'); refreshAll() }} />}
     </div>
+  )
+}
+
+function useSubmit(onDone: () => void) {
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setErr(null)
+    try { await fn(); onDone() } catch (e) { setErr(e instanceof ApiError ? e.message : 'Request failed') } finally { setBusy(false) }
+  }
+  return { err, busy, run }
+}
+
+function WorkerDialog({ mines, defaultMine, contractors, onClose, onDone }: {
+  mines: Mine[]; defaultMine: string | null; contractors: Contractor[]; onClose: () => void; onDone: () => void
+}) {
+  const [f, setF] = useState({ mine_id: defaultMine ?? mines[0]?.id ?? '', employee_code: '', full_name: '', role: '', phone: '', contractor_id: '' })
+  const { err, busy, run } = useSubmit(onDone)
+  return (
+    <Modal title="Add worker" onClose={onClose}>
+      <form className="form-grid" onSubmit={(e) => {
+        e.preventDefault()
+        if (!f.mine_id || !f.employee_code.trim() || !f.full_name.trim()) return
+        run(() => governanceApi.createWorker({ ...f, contractor_id: f.contractor_id || null, role: f.role || null, phone: f.phone || null }))
+      }}>
+        <label>Mine<select value={f.mine_id} onChange={(e) => setF({ ...f, mine_id: e.target.value })}>
+          {mines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <div className="form-row">
+          <label>Employee code<input value={f.employee_code} onChange={(e) => setF({ ...f, employee_code: e.target.value })} placeholder="EMP-001" /></label>
+          <label>Full name<input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></label>
+        </div>
+        <div className="form-row">
+          <label>Role / trade<input value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} placeholder="Driller, Blaster…" /></label>
+          <label>Phone<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+        </div>
+        <label>Contractor (if not a direct employee)<select value={f.contractor_id} onChange={(e) => setF({ ...f, contractor_id: e.target.value })}>
+          <option value="">Direct employee</option>{contractors.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        {err && <div className="form-error" role="alert">{err}</div>}
+        <button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Add worker'}</button>
+      </form>
+    </Modal>
+  )
+}
+
+function ShiftDialog({ mines, defaultMine, onClose, onDone }: {
+  mines: Mine[]; defaultMine: string | null; onClose: () => void; onDone: () => void
+}) {
+  const [f, setF] = useState({ mine_id: defaultMine ?? mines[0]?.id ?? '', name: 'Morning', starts_at: '', ends_at: '' })
+  const { err, busy, run } = useSubmit(onDone)
+  return (
+    <Modal title="New shift" onClose={onClose}>
+      <form className="form-grid" onSubmit={(e) => {
+        e.preventDefault()
+        if (!f.mine_id || !f.starts_at || !f.ends_at) return
+        run(() => governanceApi.createShift({ ...f, starts_at: new Date(f.starts_at).toISOString(), ends_at: new Date(f.ends_at).toISOString() }))
+      }}>
+        <label>Mine<select value={f.mine_id} onChange={(e) => setF({ ...f, mine_id: e.target.value })}>
+          {mines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <label>Shift name<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        <div className="form-row">
+          <label>Starts<input type="datetime-local" value={f.starts_at} onChange={(e) => setF({ ...f, starts_at: e.target.value })} /></label>
+          <label>Ends<input type="datetime-local" value={f.ends_at} onChange={(e) => setF({ ...f, ends_at: e.target.value })} /></label>
+        </div>
+        {err && <div className="form-error" role="alert">{err}</div>}
+        <button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Create shift'}</button>
+      </form>
+    </Modal>
+  )
+}
+
+function ContractorDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: '', contact_person: '', phone: '', email: '' })
+  const { err, busy, run } = useSubmit(onDone)
+  return (
+    <Modal title="Add contractor" onClose={onClose}>
+      <form className="form-grid" onSubmit={(e) => {
+        e.preventDefault()
+        if (!f.name.trim()) return
+        run(() => governanceApi.createContractor({ name: f.name, contact_person: f.contact_person || null, phone: f.phone || null, email: f.email || null }))
+      }}>
+        <label>Company name<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        <label>Contact person<input value={f.contact_person} onChange={(e) => setF({ ...f, contact_person: e.target.value })} /></label>
+        <div className="form-row">
+          <label>Phone<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+          <label>Email<input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+        </div>
+        {err && <div className="form-error" role="alert">{err}</div>}
+        <button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Add contractor'}</button>
+      </form>
+    </Modal>
+  )
+}
+
+const DOC_TYPES = ['safety_certificate', 'medical_fitness', 'training_record', 'license', 'insurance', 'other']
+
+function DocumentDialog({ workers, contractors, onClose, onDone }: {
+  workers: GovernanceWorker[]; contractors: Contractor[]; onClose: () => void; onDone: () => void
+}) {
+  const [f, setF] = useState({ holder: 'worker', worker_id: workers[0]?.id ?? '', contractor_id: contractors[0]?.id ?? '',
+    doc_type: 'safety_certificate', title: '', document_ref: '', issued_on: '', expires_on: '' })
+  const { err, busy, run } = useSubmit(onDone)
+  return (
+    <Modal title="Record certificate / document" onClose={onClose}>
+      <form className="form-grid" onSubmit={(e) => {
+        e.preventDefault()
+        if (!f.title.trim() || !f.document_ref.trim()) return
+        run(() => governanceApi.createDocument({
+          worker_id: f.holder === 'worker' ? f.worker_id || null : null,
+          contractor_id: f.holder === 'contractor' ? f.contractor_id || null : null,
+          doc_type: f.doc_type, title: f.title, document_ref: f.document_ref,
+          issued_on: f.issued_on ? new Date(f.issued_on).toISOString() : null,
+          expires_on: f.expires_on ? new Date(f.expires_on).toISOString() : null,
+        }))
+      }}>
+        <div className="form-row">
+          <label>Belongs to<select value={f.holder} onChange={(e) => setF({ ...f, holder: e.target.value })}>
+            <option value="worker">A worker</option><option value="contractor">A contractor</option></select></label>
+          {f.holder === 'worker'
+            ? <label>Worker<select value={f.worker_id} onChange={(e) => setF({ ...f, worker_id: e.target.value })}>
+                {workers.map((w) => <option key={w.id} value={w.id}>{w.full_name} ({w.employee_code})</option>)}</select></label>
+            : <label>Contractor<select value={f.contractor_id} onChange={(e) => setF({ ...f, contractor_id: e.target.value })}>
+                {contractors.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+        </div>
+        <div className="form-row">
+          <label>Type<select value={f.doc_type} onChange={(e) => setF({ ...f, doc_type: e.target.value })}>
+            {DOC_TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}</select></label>
+          <label>Title<input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Blasting licence" /></label>
+        </div>
+        <label>Document reference / number<input value={f.document_ref} onChange={(e) => setF({ ...f, document_ref: e.target.value })} /></label>
+        <div className="form-row">
+          <label>Issued<input type="date" value={f.issued_on} onChange={(e) => setF({ ...f, issued_on: e.target.value })} /></label>
+          <label>Expires<input type="date" value={f.expires_on} onChange={(e) => setF({ ...f, expires_on: e.target.value })} /></label>
+        </div>
+        {err && <div className="form-error" role="alert">{err}</div>}
+        <button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Record certificate'}</button>
+      </form>
+    </Modal>
   )
 }
 
